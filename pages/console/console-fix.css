@@ -1,0 +1,84 @@
+/* ============================================================================
+ * CONSOLE FIX — 合并页面的两处结构性修正
+ *
+ * 1. 相册视图自带一整套 .app 网格（顶栏/侧栏/内容/检查器/状态栏），
+ *    合并进 console 后与 console 自己的左栏叠加成两条侧栏。
+ *    这里把相册的外壳拆掉，只保留内容区与检查器。
+ * 2. 生图台的输入框配色在不同环境（顶格 / 嵌入 / 深浅色系统）下会被
+ *    继承值影响而出现黑底黑字。这里把输入配色钉死，不依赖环境。
+ * ========================================================================== */
+
+/* ── 1. 相册：去掉自带侧栏与状态栏，顶栏只留搜索框 ─────────────────
+ * 整个顶栏不能删：搜索框就在里面，删了就丢功能。
+ * 做法是保留 top 这一行，只隐藏品牌/面包屑/右侧状态区。
+ * ------------------------------------------------------------------ */
+#view-album .sidebar,
+#view-album .statusbar {
+  display: none !important;
+}
+
+#view-album .topbar-brand,
+#view-album .topbar .crumbs,
+#view-album .topbar-right {
+  display: none !important;
+}
+#view-album .topbar {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+/* 网格必须同时改 areas：只改 columns 会让内容塌进第一列 */
+#view-album .app {
+  grid-template-columns: minmax(0, 1fr) var(--ins-w, var(--inspector, 320px)) !important;
+  grid-template-rows: var(--topbar, 52px) minmax(0, 1fr) !important;
+  grid-template-areas:
+    "top  insp"
+    "main insp" !important;
+  height: 100% !important;
+}
+#view-album .topbar {
+  grid-area: top;
+}
+#view-album .workarea {
+  grid-area: main;
+}
+
+/* 检查器在窄屏会折行，这里保持它自有的响应式逻辑不变 */
+
+/* ── 2. 生图台：输入配色钉死为纸面浅色 ───────────────────────────── */
+#view-studio {
+  --edge-input: rgba(255, 255, 255, .82);
+  --edge-ink-primary: #101110;
+  --edge-ink-secondary: #424640;
+  --edge-ink-muted: #6e726b;
+}
+
+#view-studio .input,
+#view-studio .select,
+#view-studio textarea,
+#view-studio .acrylic-input {
+  /* studio 自己的 .acrylic-input 带 !important，这里必须同级压过 */
+  background: rgba(255, 255, 255, .82) !important;
+  color: #101110 !important;
+  border-color: rgba(154, 157, 152, .45) !important;
+}
+
+#view-studio .input::placeholder,
+#view-studio textarea::placeholder {
+  color: #8b8f87 !important;
+  opacity: 1;
+}
+
+/* 只读 / 禁用时用浅灰底区分，而不是变黑 */
+#view-studio .input:disabled,
+#view-studio textarea:disabled,
+#view-studio .select:disabled {
+  background: rgba(220, 221, 214, .55) !important;
+  color: #6e726b !important;
+}
+
+/* 下拉选项在部分浏览器里不吃 color，单独给 */
+#view-studio select option {
+  background: #f2f2ec;
+  color: #101110;
+}

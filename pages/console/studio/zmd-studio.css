@@ -1,0 +1,154 @@
+/* ============================================================================
+ * ZMD STUDIO SKIN — 只作用于 #view-studio
+ *
+ * 定位：不重构生图台的 DOM，只在它自己的作用域内做四件事——
+ *   1. 字号归一到整数像素（studio 里残留 10.92/10.5px 的 rem 换算值）
+ *   2. 圆角收到 ZMD 的 4/8（原 --radius-lg 是 20px 级的大圆角）
+ *   3. 字段与卡片间距压缩，去掉「一屏只有三个字段」的松散感
+ *   4. 焦点环统一成 ZMD 的黄环，输入框区分「空」与「有值」
+ *
+ * 选择器全部带 #view-studio 前缀：console 页面是全局样式表，
+ * 相册的 .card / .field / .input 不能被子系统的规则误伤。
+ * ========================================================================== */
+
+/* ── 1. 字号归一：拒绝 10.92px 这种换算残值 ─────────────────────── */
+#view-studio .field-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+#view-studio .field-hint {
+  font-size: 11px;
+  line-height: 1.45;
+}
+#view-studio .card-sub-code {
+  font-size: 10px;
+  letter-spacing: .06em;
+}
+#view-studio .card-number {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 2. 圆角与边框：ZMD 是 4/8，不是 20 ─────────────────────────── */
+#view-studio .tactical-card,
+#view-studio .card,
+#view-studio .acrylic-card {
+  border-radius: 8px;
+}
+#view-studio .input,
+#view-studio .select,
+#view-studio .acrylic-input,
+#view-studio textarea,
+#view-studio .input-wrap,
+#view-studio .select-wrap {
+  border-radius: 4px;
+}
+#view-studio .tactical-btn,
+#view-studio .btn-secondary {
+  border-radius: 4px;
+}
+
+/* ── 3. 密度：卡片内 16 → 12，卡片间 20 → 14 ────────────────────── */
+#view-studio .card-body {
+  gap: 12px;
+  padding: 14px 16px;
+}
+#view-studio .card-header {
+  padding: 10px 16px;
+}
+#view-studio .config-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+#view-studio .field {
+  gap: 5px;
+}
+
+/* 参数区双列：行距收紧，同时保留可读的列间距 */
+#view-studio .field-grid,
+#view-studio .param-grid,
+#view-studio .spec-grid {
+  gap: 10px 18px;
+}
+
+/* ── 4. 控件：统一高度、ZMD 焦点环、区分空态与有值 ──────────────── */
+#view-studio .input,
+#view-studio .select {
+  min-height: 34px;
+  font-size: 13px;
+}
+#view-studio textarea {
+  font-size: 13px;
+  line-height: 1.55;
+}
+#view-studio .input:focus,
+#view-studio .select:focus,
+#view-studio .input-wrap:focus-within,
+#view-studio .select-wrap:focus-within,
+#view-studio textarea:focus {
+  outline: none;
+  border-color: var(--edge-ink-primary, #101110);
+  box-shadow: 0 0 0 3px rgba(255, 250, 0, .42);
+}
+/* 空输入是浅灰提示，有值是墨色正文——两者必须一眼可分 */
+#view-studio .input::placeholder,
+#view-studio textarea::placeholder {
+  color: var(--edge-ink-muted, #9aa097);
+  opacity: 1;
+}
+#view-studio .input,
+#view-studio textarea {
+  color: var(--edge-ink-primary, #101110);
+}
+
+/* ── 5. 按钮：禁用必须明确不可点，且不与「加载中」混淆 ───────────── */
+#view-studio .tactical-btn,
+#view-studio .btn-secondary {
+  min-height: 34px;
+}
+#view-studio .tactical-btn:disabled,
+#view-studio .btn-secondary:disabled {
+  cursor: not-allowed;
+}
+#view-studio .tactical-btn:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+/* 主按钮沿用 studio 原有样式：它已有黄底/墨边/发光，
+   在这里再加强会让禁用态与可用态的对比一起被压掉。 */
+
+/* ── 6. 调用格式：两张并排卡片收成一行，别各占半屏高 ───────────── */
+#view-studio .format-toggle-group,
+#view-studio .call-format-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+#view-studio .format-toggle-btn {
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: 6px;
+}
+
+/* ── 7. 滚动条与减动效兜底（与相册一致） ───────────────────────── */
+#view-studio ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+#view-studio ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, .18);
+  border-radius: 4px;
+}
+#view-studio ::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, .3);
+}
+@media (prefers-reduced-motion: reduce) {
+  #view-studio *,
+  #view-studio *::before,
+  #view-studio *::after {
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
+  }
+}

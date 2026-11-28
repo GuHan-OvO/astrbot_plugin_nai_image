@@ -1,0 +1,842 @@
+/* shell.css — NAI 控制台外壳
+ * 令牌全部来自 album/styles/tokens.css（与相册页同一套色板与圆角/动效语感）。
+ * 左栏 240px（--sidebar），右内容区整块交给子页或配置表单。
+ */
+
+@font-face {
+  font-family: "HarmonyOSSC";
+  src: url("./album/assets/fonts/HarmonyOSSC-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "HarmonyOSSC";
+  src: url("./album/assets/fonts/HarmonyOSSC-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "HarmonyOSSC";
+  src: url("./album/assets/fonts/HarmonyOSSC-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--t2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── 骨架 ─────────────────────────────────────────────────────────── */
+
+.console {
+  display: grid;
+  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  height: 100%;
+  background: var(--bg);
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--sp-4) var(--sp-3);
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+.rail-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 0 var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--line-dim);
+}
+
+.rail-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: var(--track-2);
+  border-radius: var(--r);
+}
+
+.rail-brand-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rail-brand-copy b {
+  color: var(--t1);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  letter-spacing: var(--track-1);
+}
+
+.rail-brand-copy span {
+  color: var(--t4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xxs);
+  letter-spacing: var(--track-4);
+}
+
+.rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--sp-4);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.rail-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  height: var(--row-h);
+  padding: 0 var(--sp-3);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r);
+  color: var(--t3);
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur) var(--ease-out),
+    color var(--dur) var(--ease-out);
+}
+
+.rail-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: 0;
+  background: var(--accent-solid);
+  border-radius: 1px;
+  transform: translateY(-50%);
+  transition: height var(--dur-2) var(--ease-out);
+}
+
+.rail-item:hover {
+  background: var(--hover-bg);
+  color: var(--t1);
+}
+
+.rail-item.is-active {
+  background: var(--selected-bg);
+  color: var(--t1);
+}
+
+.rail-item.is-active::before {
+  height: 18px;
+}
+
+.rail-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.rail-icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+}
+
+.rail-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.rail-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-foot {
+  margin-top: auto;
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line-dim);
+}
+
+.rail-status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+  color: var(--t4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  letter-spacing: var(--track-2);
+}
+
+.rail-status .dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.rail-status[data-state="ready"] .dot {
+  background: var(--ok);
+}
+
+.rail-status[data-state="error"] .dot {
+  background: var(--err);
+}
+
+/* ── 内容区与视图容器 ─────────────────────────────────────────────── */
+
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  animation: view-in var(--dur-2) var(--ease-out) both;
+}
+
+.view[hidden] {
+  display: none;
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.frame-host {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.frame-host iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg-deep);
+  opacity: 0;
+  transition: opacity var(--dur-3) var(--ease-out);
+}
+
+.frame-host iframe.is-ready {
+  opacity: 1;
+}
+
+.view-boot {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: var(--t4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  letter-spacing: var(--track-2);
+}
+
+.view-boot[hidden] {
+  display: none;
+}
+
+.view-boot.is-failed {
+  color: var(--err);
+  padding: 0 var(--sp-8);
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+/* ── 配置页 ───────────────────────────────────────────────────────── */
+
+#view-config {
+  overflow: hidden;
+}
+
+.cfg-topbar {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-5);
+  flex-wrap: wrap;
+  padding: var(--sp-5) var(--sp-6) var(--sp-4);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.cfg-heading {
+  min-width: 210px;
+  flex: 1 1 210px;
+}
+
+.cfg-eyebrow {
+  display: block;
+  color: var(--t4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xxs);
+  letter-spacing: var(--track-4);
+}
+
+.cfg-heading h1 {
+  margin: 2px 0 0;
+  color: var(--t1);
+  font-size: var(--fs-xl);
+  font-weight: 500;
+  letter-spacing: var(--track-1);
+}
+
+.cfg-meta {
+  margin: 2px 0 0;
+  color: var(--t4);
+  font-size: var(--fs-sm);
+}
+
+.cfg-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  padding-bottom: 2px;
+}
+
+.cfg-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-3);
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--t4);
+  transition: border-color var(--dur) var(--ease-out);
+}
+
+.cfg-search:focus-within {
+  border-color: var(--accent-line);
+}
+
+.cfg-search svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+.cfg-search input {
+  width: 210px;
+  background: transparent;
+  border: 0;
+  color: var(--t1);
+  font: inherit;
+  font-size: var(--fs-base);
+  outline: none;
+}
+
+.cfg-search input::placeholder {
+  color: var(--t5);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 var(--sp-3);
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--t2);
+  font: inherit;
+  font-size: var(--fs-base);
+  cursor: pointer;
+  transition:
+    background var(--dur) var(--ease-out),
+    border-color var(--dur) var(--ease-out),
+    color var(--dur) var(--ease-out);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--line-hi);
+  color: var(--t1);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 500;
+}
+
+.btn.is-primary:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(var(--hover-lift));
+  color: var(--accent-fg);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.cfg-dirty {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--sp-2);
+  background: var(--warn-soft);
+  border-radius: var(--r-sm);
+  color: var(--warn);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.cfg-dirty[hidden] {
+  display: none;
+}
+
+.cfg-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-5) var(--sp-6) var(--sp-9);
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+.cfg-group {
+  margin-bottom: var(--sp-4);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+
+.cfg-group[hidden] {
+  display: none;
+}
+
+.cfg-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--line-dim);
+  color: var(--t1);
+  font-size: var(--fs-base);
+  font-weight: 500;
+  letter-spacing: var(--track-1);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.cfg-group-head::-webkit-details-marker {
+  display: none;
+}
+
+.cfg-group-head::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-right: 1.5px solid var(--t4);
+  border-bottom: 1.5px solid var(--t4);
+  transform: rotate(-45deg);
+  transition: transform var(--dur) var(--ease-out);
+}
+
+.cfg-group[open] > .cfg-group-head::before {
+  transform: rotate(45deg);
+}
+
+.cfg-group-name {
+  flex: 1 1 auto;
+}
+
+.cfg-group-count {
+  color: var(--t4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.cfg-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.cfg-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 300px) minmax(0, 1fr);
+  gap: var(--sp-2) var(--sp-5);
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--line-dim);
+}
+
+.cfg-row:first-child {
+  border-top: 0;
+}
+
+.cfg-row[hidden] {
+  display: none;
+}
+
+.cfg-row.is-advanced {
+  opacity: 0.94;
+}
+
+.cfg-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  min-width: 0;
+  padding-top: 3px;
+}
+
+.cfg-label {
+  color: var(--t1);
+  font-size: var(--fs-md);
+}
+
+.cfg-key {
+  padding: 0 4px;
+  background: var(--surface-2);
+  border-radius: var(--r-sm);
+  color: var(--t5);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xxs);
+}
+
+.cfg-mark {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease-out);
+}
+
+.cfg-mark.is-on {
+  opacity: 1;
+}
+
+.cfg-control {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.cfg-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--t4);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  max-width: 92ch;
+}
+
+.cfg-row.is-readonly .cfg-control {
+  color: var(--t4);
+  font-size: var(--fs-sm);
+}
+
+.cfg-input,
+.cfg-select,
+.cfg-area {
+  width: 100%;
+  max-width: 560px;
+  padding: 6px var(--sp-2);
+  background: var(--input);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--t1);
+  font: inherit;
+  font-size: var(--fs-base);
+  outline: none;
+  transition: border-color var(--dur) var(--ease-out);
+}
+
+.cfg-input:focus,
+.cfg-select:focus,
+.cfg-area:focus {
+  border-color: var(--accent-line);
+}
+
+.cfg-input.is-number {
+  max-width: 160px;
+  font-family: var(--font-mono);
+}
+
+.cfg-area {
+  min-height: 62px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.cfg-select {
+  max-width: 340px;
+  cursor: pointer;
+}
+
+.cfg-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.cfg-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.cfg-switch .track {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 22px;
+  background: var(--track);
+  border-radius: var(--r-lg);
+  transition: background var(--dur) var(--ease-out);
+}
+
+.cfg-switch .track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  background: var(--t4);
+  border-radius: 50%;
+  transition:
+    transform var(--dur) var(--ease-out),
+    background var(--dur) var(--ease-out);
+}
+
+.cfg-switch input:checked + .track {
+  background: var(--accent-soft);
+}
+
+.cfg-switch input:checked + .track::after {
+  background: var(--accent);
+  transform: translateX(18px);
+}
+
+.cfg-switch input:focus-visible + .track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.cfg-code {
+  margin: 0;
+  padding: var(--sp-2);
+  max-height: 190px;
+  overflow: auto;
+  background: var(--void);
+  border: 1px solid var(--line-dim);
+  border-radius: var(--r);
+  color: var(--t3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  width: 100%;
+  max-width: 620px;
+}
+
+.cfg-empty,
+.cfg-fail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-8) var(--sp-6);
+  color: var(--t3);
+  text-align: center;
+}
+
+.cfg-fail strong {
+  color: var(--err);
+  font-weight: 500;
+}
+
+.cfg-skeleton {
+  height: 84px;
+  margin-bottom: var(--sp-3);
+  background: linear-gradient(
+    90deg,
+    var(--skeleton-bg) 0%,
+    var(--skeleton-sweep) 50%,
+    var(--skeleton-bg) 100%
+  );
+  background-size: 220% 100%;
+  border-radius: var(--r-lg);
+  animation: cfg-shimmer 1.15s linear infinite;
+}
+
+@keyframes cfg-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -120% 0;
+  }
+}
+
+/* ── Toast ────────────────────────────────────────────────────────── */
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  z-index: var(--z-toast, 100);
+  max-width: min(540px, 82vw);
+  padding: 10px var(--sp-4);
+  background: var(--popover);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  color: var(--t1);
+  font-size: var(--fs-base);
+  box-shadow: var(--elevate);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 10px);
+  transition:
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-out);
+}
+
+.toast.is-on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.toast.is-error {
+  border-color: var(--err);
+  color: var(--notice-err-fg);
+}
+
+/* ── 窄屏：左栏收成图标条 ─────────────────────────────────────────── */
+
+@media (max-width: 860px) {
+  .console {
+    grid-template-columns: var(--sidebar-collapsed) minmax(0, 1fr);
+  }
+
+  .rail {
+    padding: var(--sp-3) var(--sp-2);
+  }
+
+  .rail-brand-copy,
+  .rail-label,
+  #rail-status-text {
+    display: none;
+  }
+
+  .rail-item {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .rail-brand {
+    justify-content: center;
+    padding-bottom: var(--sp-3);
+  }
+
+  .cfg-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cfg-topbar {
+    padding: var(--sp-4);
+  }
+
+  .cfg-body {
+    padding: var(--sp-4) var(--sp-4) var(--sp-9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view {
+    animation: none;
+  }
+}
+
+/* ============================================================
+ * 相册视图并入控制台后的覆盖
+ * 相册原本是整页应用，自带一条模块导航；外层已经有控制台左栏，
+ * 这里把它收掉并把栅格改成两列（内容 + 属性面板）。
+ * ============================================================ */
+#view-album .sidebar {
+  display: none !important;
+}
+#view-album .app {
+  /* 只把侧栏列宽压到 0，保留相册自己的 grid-template-columns / areas 与响应式。
+     直接改写列数与区域会让它在窄屏下仍给 inspector 留 320px，内容区被挤成一条。 */
+  --sb-w: 0px !important;
+}
+
+/* 相册顶栏的品牌区与「NAI 控制台」重复，且它按侧栏宽度定宽（已置 0），
+   内容会溢出压到面包屑上，直接收掉。 */
+#view-album .topbar-brand {
+  display: none !important;
+}

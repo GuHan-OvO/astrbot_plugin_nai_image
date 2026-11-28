@@ -1,0 +1,927 @@
+/* shell.js — NAI 控制台外壳
+ *
+ * 三件事：
+ *   1) 左栏切换 生图台 / 相册 / 配置；
+ *   2) 生图台与相册是既有独立页面，搬进 console/studio、console/album 后由本壳
+ *      以 iframe 承载，并充当中转站：子页里的 bridge-shim.js 把 apiGet/apiPost
+ *      发给壳，壳用自己持有的真 window.AstrBotPluginView 调宿主，再把结果发回。
+ *   3) 配置页在壳内原生渲染（读 schema + 当前值，改动进 patch，保存后计入 dirty）。
+ *
+ * 为什么子页不用 <iframe src> 加载：
+ *   宿主给插件页的响应带 Content-Security-Policy: frame-ancestors 'self'。宿主把
+ *   插件页放进 sandbox="allow-scripts allow-forms allow-downloads"（无
+ *   allow-same-origin）的 iframe，壳页的 origin 因此是 opaque；再嵌同源 iframe 会被
+ *   frame-ancestors 判为非同源祖先而 ERR_BLOCKED_BY_RESPONSE。改用 srcdoc 注入
+ *   （local scheme 文档不做 frame-ancestors 检查），并把页面里的相对 URL 按子目录
+ *   前缀重写 —— srcdoc 的 base URL 继承壳页面，正是 .../views/console/_t/<token>/。
+ */
+(function bootstrapConsoleShell() {
+  "use strict";
+
+  const CHANNEL = "nai-console-bridge";
+  const PLUGIN = "astrbot_plugin_nai_image";
+  const PAGES = {
+    studio: { dir: "studio", entry: "index.html", title: "生图台" },
+    album: { dir: "album", entry: "index.html", title: "相册" },
+  };
+  // HTML 里需要按子目录前缀重写的相对 URL 属性
+  const RELATIVE_ATTRS = [
+    ["link", "href"],
+    ["script", "src"],
+    ["img", "src"],
+    ["source", "src"],
+    ["video", "poster"],
+    ["audio", "src"],
+  ];
+
+  const shellEl = document.getElementById("console");
+  const statusEl = document.getElementById("rail-status");
+  const statusTextEl = document.getElementById("rail-status-text");
+  const toastEl = document.getElementById("toast");
+  const viewButtons = Array.from(document.querySelectorAll("[data-view-button]"));
+  const viewPanels = Array.from(document.querySelectorAll("[data-view-panel]"));
+  /** @type {Map<HTMLIFrameElement, {name: string}>} */
+  const frames = new Map();
+  let context = null;
+
+  /* ── 基础工具 ─────────────────────────────────────────────────── */
+
+  let toastTimer = 0;
+  function toast(message, isError) {
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.classList.toggle("is-error", Boolean(isError));
+    toastEl.classList.add("is-on");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toastEl.classList.remove("is-on"), 2600);
+  }
+
+  function setStatus(state, text) {
+    if (statusEl) statusEl.dataset.state = state;
+    if (statusTextEl) statusTextEl.textContent = text;
+  }
+
+  function getSdk() {
+    return window.AstrBotPluginView || window.AstrBotPluginPage || null;
+  }
+
+  // 宿主面板内嵌时用 bridge；直接打开 content_path（预览/调试）时退回 fetch。
+  function canBridge() {
+    return window.parent !== window && Boolean(getSdk());
+  }
+
+  function unwrapPayload(payload) {
+    if (!payload || typeof payload !== "object") return payload;
+    if (payload.status === "error") {
+      throw new Error(payload.message || "接口返回错误");
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, "data")) return payload.data;
+    return payload;
+  }
+
+  async function fetchApi(endpoint, options) {
+    const opts = options || {};
+    const path = String(endpoint).replace(/^\/+/, "");
+    const url = new URL(`/api/plug/${PLUGIN}/${path}`, window.location.origin);
+    if (opts.params) {
+      for (const [key, value] of Object.entries(opts.params)) {
+        if (value === undefined || value === null) continue;
+        url.searchParams.set(key, String(value));
+      }
+    }
+    const method = opts.method || "GET";
+    let response;
+    try {
+      response = await fetch(url.href, {
+        method,
+        credentials: "same-origin",
+        headers: method === "GET" ? undefined : { "Content-Type": "application/json" },
+        body: method === "GET" ? undefined : JSON.stringify(opts.body || {}),
+      });
+    } catch (error) {
+      throw new Error((error && error.message) || "网络请求失败");
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("未登录 AstrBot 面板，无法读取插件数据");
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      throw new Error(`响应不是 JSON（HTTP ${response.status}）`);
+    }
+    if (!response.ok && (!payload || payload.status !== "error")) {
+      throw new Error((payload && payload.message) || `HTTP ${response.status}`);
+    }
+    return unwrapPayload(payload);
+  }
+
+  async function apiGet(endpoint, params) {
+    if (canBridge()) return getSdk().apiGet(endpoint, params || {});
+    return fetchApi(endpoint, { method: "GET", params });
+  }
+
+  async function apiPost(endpoint, body) {
+    if (canBridge()) return getSdk().apiPost(endpoint, body || {});
+    return fetchApi(endpoint, { method: "POST", body });
+  }
+
+  /* ── 子页装载：fetch HTML → 重写相对 URL → srcdoc ─────────────── */
+
+  function resolveRelative(value, dir) {
+    const raw = String(value === undefined || value === null ? "" : value).trim();
+    if (!raw) return null;
+    // 绝对 URL / 站内绝对路径 / 纯 hash / data: 一律不动
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#|\?)/i.test(raw)) return null;
+    try {
+      const resolved = new URL(`${dir}/${raw}`, "http://console.invalid/");
+      return resolved.pathname.replace(/^\/+/, "") + resolved.search + resolved.hash;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function rewritePageHtml(raw, dir) {
+    const doc = new DOMParser().parseFromString(raw, "text/html");
+    // 宿主会在每个 .html 响应里注入真 bridge SDK；子 iframe 里它指向壳页面，
+    // 请求无人应答，必须摘掉，由页面自己加载 bridge-shim.js。
+    for (const node of Array.from(doc.querySelectorAll("script[src]"))) {
+      if (String(node.getAttribute("src") || "").includes("/api/plugin/page/bridge-sdk.js")) {
+        node.remove();
+      }
+    }
+    for (const [tag, attr] of RELATIVE_ATTRS) {
+      for (const node of Array.from(doc.querySelectorAll(`${tag}[${attr}]`))) {
+        const next = resolveRelative(node.getAttribute(attr), dir);
+        if (next !== null) node.setAttribute(attr, next);
+      }
+    }
+    return `<!doctype html>${doc.documentElement.outerHTML}`;
+  }
+
+  async function loadPageHtml(relPath) {
+    const url = new URL(relPath, document.baseURI);
+    const response = await fetch(url.href, { credentials: "same-origin" });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const raw = await response.text();
+    const dir = relPath.split("/")[0];
+    return rewritePageHtml(raw, dir);
+  }
+
+  function postToFrame(frame, message) {
+    const target = frame && frame.contentWindow;
+    if (!target) return;
+    // srcdoc / sandbox 下父窗口 origin 可能是 "null"，只能广播；接收端按
+    // event.source === window.parent 校验来源。
+    target.postMessage({ channel: CHANNEL, ...message }, "*");
+  }
+
+  function postContext(frame) {
+    if (!context) return;
+    postToFrame(frame, { kind: "context", context });
+  }
+
+  function findFrameBySource(source) {
+    for (const frame of frames.keys()) {
+      if (frame.contentWindow === source) return frame;
+    }
+    return null;
+  }
+
+  async function mountPage(name) {
+    const page = PAGES[name];
+    if (!page) return;
+    const host = document.querySelector(`[data-frame-host="${name}"]`);
+    if (!host || host.dataset.mounted === "1") return;
+    host.dataset.mounted = "1";
+
+    const boot = document.querySelector(`[data-boot="${name}"]`);
+    try {
+      const html = await loadPageHtml(`${page.dir}/${page.entry}`);
+      const frame = document.createElement("iframe");
+      frame.title = page.title;
+      frame.setAttribute("allow", "clipboard-write");
+      frame.className = "console-frame";
+      frame.addEventListener("load", () => {
+        frame.classList.add("is-ready");
+        postContext(frame);
+      });
+      frame.srcdoc = html;
+      host.append(frame);
+      frames.set(frame, { name });
+      if (boot) boot.hidden = true;
+      postContext(frame);
+    } catch (error) {
+      host.dataset.mounted = "0";
+      const message = (error && error.message) || String(error);
+      if (boot) {
+        boot.hidden = false;
+        boot.classList.add("is-failed");
+        boot.textContent = `装载${page.title}失败：${message}`;
+      }
+      toast(`装载${page.title}失败：${message}`, true);
+    }
+  }
+
+  /* ── bridge 中继 ──────────────────────────────────────────────── */
+
+  async function handleFrameRequest(frame, message) {
+    const requestId = message.requestId;
+    const action = message.action;
+    const reply = (payload) =>
+      postToFrame(frame, { kind: "response", requestId, ...payload });
+    if (!requestId) return;
+    try {
+      if (action === "api:get") {
+        const data = await apiGet(message.endpoint, message.params || {});
+        reply({ ok: true, data });
+        return;
+      }
+      if (action === "api:post") {
+        const data = await apiPost(message.endpoint, message.body || {});
+        reply({ ok: true, data });
+        return;
+      }
+      throw new Error(`不支持的中继动作：${action}`);
+    } catch (error) {
+      reply({ ok: false, error: (error && error.message) || String(error) });
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    const frame = findFrameBySource(event.source);
+    if (!frame) return;
+    if (event.origin !== "null" && event.origin !== window.location.origin) return;
+    const message = event.data;
+    if (!message || message.channel !== CHANNEL) return;
+    if (message.kind === "ready") {
+      postContext(frame);
+      return;
+    }
+    if (message.kind === "request") {
+      handleFrameRequest(frame, message);
+    }
+  });
+
+  /* ── 视图切换 ─────────────────────────────────────────────────── */
+
+  function showView(name) {
+    if (name !== "config" && !PAGES[name]) return;
+    shellEl.dataset.view = name;
+    for (const button of viewButtons) {
+      const on = button.dataset.viewButton === name;
+      button.classList.toggle("is-active", on);
+      if (on) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    for (const panel of viewPanels) {
+      panel.hidden = panel.dataset.viewPanel !== name;
+    }
+    if (PAGES[name]) mountPage(name);
+    if (name === "config") loadConfigPage();
+  }
+
+  for (const button of viewButtons) {
+    button.addEventListener("click", () => showView(button.dataset.viewButton));
+  }
+
+  /* ── 配置页 ───────────────────────────────────────────────────── */
+
+  // 分组按「显式键表 + obvious + 前缀」维护；schema 键是固定的 72 项，
+  // 未列入的键会落到「其它」而不是消失。
+  const CONFIG_GROUPS = [
+    {
+      name: "基础",
+      hint: "接入方式与最常用的几项",
+      keys: [
+        "call_mode",
+        "image_gen_key",
+        "base_url",
+        "request_timeout",
+        "show_cost_estimate",
+        "enable_usage_stats",
+      ],
+    },
+    {
+      name: "官方协议渠道",
+      hint: "call_mode = 第三方接口时生效",
+      keys: [
+        "openai_active_channel",
+        "openai_enable_fallback",
+        "openai_api_model",
+        "openai_api_name",
+        "openai_api_base_url",
+        "openai_api_key",
+        "openai_backup_name",
+        "openai_backup_base_url",
+        "openai_backup_key",
+        "openai_reference_mode",
+        "openai_director_caption",
+        "openai_vibe_strength",
+        "openai_director_strength",
+        "openai_director_secondary_strength",
+        "openai_director_fallback_images",
+        "openai_seed",
+      ],
+    },
+    {
+      name: "画风与模型",
+      hint: "槽位、模型、采样参数",
+      keys: [
+        "model",
+        "image_size",
+        "image_count",
+        "enable_artist_slots",
+        "artist_slots",
+        "active_artist_slot",
+        "image_style",
+        "custom_artists",
+        "steps",
+        "scale",
+        "cfg",
+        "sampler",
+        "negative",
+      ],
+    },
+    {
+      name: "提示词与翻译",
+      hint: "模板、转译、反推与回复形态",
+      keys: [
+        "enable_template",
+        "character_preset",
+        "enable_translate",
+        "translate_provider",
+        "default_outfit",
+        "enable_outfit_cache",
+        "outfit_cache_ttl_seconds",
+        "interrogate_provider",
+        "interrogate_max_tokens",
+        "bot_reply_mode",
+        "enable_grimoire",
+      ],
+    },
+    {
+      name: "用量与对账",
+      hint: "点数统计与上游余额同步",
+      keys: ["enable_upstream_billing_sync", "upstream_billing_sync_interval"],
+    },
+    {
+      name: "历史与 LLM 工具",
+      hint: "生图历史留存与 LLM 工具开关",
+      keys: [
+        "save_image_history",
+        "save_generation_parameters",
+        "image_history_limit",
+        "enable_llm_tool",
+        "enable_tool_style",
+        "enable_character_blocks",
+        "enable_nsfw_skill",
+      ],
+    },
+    {
+      name: "陪伴与代理",
+      hint: "陪伴插件直连与本地 OpenAI 兼容代理（二选一）",
+      keys: [
+        "enable_companion_link",
+        "companion_prompt_format",
+        "companion_image_retention_days",
+        "enable_proxy",
+        "proxy_port",
+        "bypass_system_proxy",
+      ],
+    },
+    {
+      name: "相册",
+      hint: "相册页的索引目录与缩略图",
+      keys: [
+        "enable_nai_source",
+        "nai_history_dir",
+        "extra_dirs",
+        "auto_scan_on_start",
+        "thumb_max_size",
+        "cache_limit_mb",
+        "default_nsfw_visible",
+      ],
+    },
+  ];
+
+  // schema 里把「开启」写成条件值，但 hint 说明「自动」同样生效的键。
+  const CONDITION_ALIASES = {
+    enable_translate: ["开启", "自动"],
+  };
+
+  const NUMERIC_TYPES = new Set(["int", "float"]);
+  const READONLY_TYPES = new Set(["template_list", "file"]);
+
+  const cfgState = {
+    schema: {},
+    values: {},
+    draft: {},
+    dirty: new Set(),
+    rows: [],
+    groups: [],
+    query: "",
+    status: "idle", // idle | loading | ready | failed
+  };
+
+  const cfgEl = {
+    list: document.getElementById("cfg-list"),
+    meta: document.getElementById("cfg-meta"),
+    search: document.getElementById("cfg-search"),
+    save: document.getElementById("cfg-save"),
+    revert: document.getElementById("cfg-revert"),
+    dirty: document.getElementById("cfg-dirty"),
+    expand: document.getElementById("cfg-expand"),
+    collapse: document.getElementById("cfg-collapse"),
+  };
+
+  function typeOf(field) {
+    return String((field && field.type) || "string").toLowerCase();
+  }
+
+  function labelOf(key, field) {
+    const text = String((field && field.description) || "").trim();
+    return text || key;
+  }
+
+  function currentValue(key) {
+    if (Object.prototype.hasOwnProperty.call(cfgState.draft, key)) {
+      return cfgState.draft[key];
+    }
+    return cfgState.values[key];
+  }
+
+  function looseEqual(a, b) {
+    if (a === b) return true;
+    if (a === null || a === undefined) return false;
+    if (typeof b === "boolean" || typeof a === "boolean") {
+      return Boolean(a) === Boolean(b);
+    }
+    return String(a) === String(b);
+  }
+
+  function conditionMatches(dep, expected) {
+    const actual = currentValue(dep);
+    if (Array.isArray(expected)) {
+      return expected.some((item) => looseEqual(actual, item));
+    }
+    const alias = CONDITION_ALIASES[dep];
+    if (alias && expected === "开启" && alias.some((item) => looseEqual(actual, item))) {
+      return true;
+    }
+    return looseEqual(actual, expected);
+  }
+
+  function isVisible(key, field) {
+    if (!field || field.invisible) return false;
+    const condition = field.condition;
+    if (!condition || typeof condition !== "object") return true;
+    for (const [dep, expected] of Object.entries(condition)) {
+      // 依赖的键不在 schema 里时无从判断，按可见处理，避免整列消失
+      if (!Object.prototype.hasOwnProperty.call(cfgState.schema, dep)) continue;
+      if (!conditionMatches(dep, expected)) return false;
+    }
+    return true;
+  }
+
+  function matchesQuery(key, field) {
+    if (!cfgState.query) return true;
+    const hay = `${key} ${field && field.description ? field.description : ""} ${
+      field && field.hint ? field.hint : ""
+    }`.toLowerCase();
+    return hay.includes(cfgState.query);
+  }
+
+  function assignGroupOf(key, field) {
+    if (field && field.obvious) {
+      const explicit = CONFIG_GROUPS.find((group) => group.keys.includes(key));
+      return explicit ? explicit.name : "基础";
+    }
+    for (const group of CONFIG_GROUPS) {
+      if (group.keys.includes(key)) return group.name;
+    }
+    return "其它";
+  }
+
+  function createControl(key, field) {
+    const type = typeOf(field);
+    const value = currentValue(key);
+
+    if (type === "bool") {
+      const wrap = document.createElement("label");
+      wrap.className = "cfg-switch";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = value === true;
+      input.addEventListener("change", () => setDraft(key, input.checked));
+      const track = document.createElement("span");
+      track.className = "track";
+      wrap.append(input, track);
+      return wrap;
+    }
+
+    // template_list / file 由插件自己的面板维护，这里只读展示，避免手改坏结构
+    if (READONLY_TYPES.has(type)) {
+      const box = document.createElement("pre");
+      box.className = "cfg-code";
+      if (type === "file") {
+        const items = Array.isArray(value) ? value : [];
+        box.textContent = items.length
+          ? items.join("\n")
+          : "（空）—— 需要在 AstrBot 插件设置页上传，此处只读";
+      } else {
+        box.textContent =
+          JSON.stringify(Array.isArray(value) ? value : value || [], null, 1) ||
+          "（空）";
+      }
+      return box;
+    }
+
+    if (Array.isArray(field && field.options) && field.options.length) {
+      const select = document.createElement("select");
+      select.className = "cfg-select";
+      select.setAttribute("aria-label", labelOf(key, field));
+      const labels = Array.isArray(field.labels) ? field.labels : [];
+      field.options.forEach((option, index) => {
+        const node = document.createElement("option");
+        node.value = String(option);
+        node.textContent =
+          labels[index] !== undefined && labels[index] !== null
+            ? String(labels[index])
+            : String(option);
+        if (looseEqual(value, option)) node.selected = true;
+        select.appendChild(node);
+      });
+      select.addEventListener("change", () => setDraft(key, select.value));
+      return select;
+    }
+
+    if (NUMERIC_TYPES.has(type)) {
+      const input = document.createElement("input");
+      input.type = "number";
+      input.className = "cfg-input is-number";
+      input.step = type === "float" ? "0.01" : "1";
+      if (field.min !== undefined) input.min = String(field.min);
+      if (field.max !== undefined) input.max = String(field.max);
+      input.value = value === null || value === undefined ? "" : String(value);
+      input.addEventListener("input", () => {
+        if (input.value === "" || input.value === "-" || input.value === ".") return;
+        const parsed =
+          type === "float"
+            ? Number.parseFloat(input.value)
+            : Number.parseInt(input.value, 10);
+        if (!Number.isNaN(parsed)) setDraft(key, parsed);
+      });
+      return input;
+    }
+
+    if (type === "list") {
+      const items = Array.isArray(value)
+        ? value
+        : Array.isArray(field && field.default)
+          ? field.default
+          : [];
+      const numeric = items.length > 0 && items.every((item) => typeof item === "number");
+      const area = document.createElement("textarea");
+      area.className = "cfg-area";
+      area.rows = Math.max(3, Math.min(8, items.length + 1));
+      area.placeholder = "每行一项";
+      area.value = items
+        .map((item) => (typeof item === "object" ? JSON.stringify(item) : String(item)))
+        .join("\n");
+      area.addEventListener("input", () => {
+        const lines = area.value
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        setDraft(
+          key,
+          numeric
+            ? lines.map((line) => Number(line)).filter((num) => !Number.isNaN(num))
+            : lines,
+        );
+      });
+      return area;
+    }
+
+    const text = value === null || value === undefined ? "" : String(value);
+    if (type === "text" || text.includes("\n") || text.length > 96) {
+      const area = document.createElement("textarea");
+      area.className = "cfg-area";
+      area.rows = type === "text" ? 5 : 3;
+      area.value = text;
+      area.addEventListener("input", () => setDraft(key, area.value));
+      return area;
+    }
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "cfg-input";
+    if (field && field._special === "select_provider") {
+      input.placeholder = "留空使用默认 provider";
+    }
+    input.value = text;
+    input.addEventListener("input", () => setDraft(key, input.value));
+    return input;
+  }
+
+  function createRow(key, field) {
+    const row = document.createElement("div");
+    row.className = "cfg-row";
+    row.dataset.key = key;
+    const type = typeOf(field);
+    if (READONLY_TYPES.has(type)) row.classList.add("is-readonly");
+
+    const head = document.createElement("div");
+    head.className = "cfg-row-head";
+
+    const label = document.createElement("span");
+    label.className = "cfg-label";
+    label.textContent = labelOf(key, field);
+
+    const code = document.createElement("code");
+    code.className = "cfg-key";
+    code.textContent = key;
+
+    const mark = document.createElement("span");
+    mark.className = "cfg-mark";
+    mark.title = "未保存";
+    mark.setAttribute("aria-hidden", "true");
+
+    head.append(label, code, mark);
+
+    const control = document.createElement("div");
+    control.className = "cfg-control";
+    control.append(createControl(key, field));
+
+    row.append(head, control);
+
+    if (field && field.hint) {
+      const hint = document.createElement("p");
+      hint.className = "cfg-hint";
+      hint.textContent = String(field.hint);
+      row.append(hint);
+    }
+
+    cfgState.rows.push({ key, field, row, mark });
+    return row;
+  }
+
+  function buildConfigList() {
+    if (!cfgEl.list) return;
+    cfgEl.list.textContent = "";
+    cfgState.rows = [];
+    cfgState.groups = [];
+
+    const buckets = new Map();
+    for (const group of CONFIG_GROUPS) buckets.set(group.name, []);
+    for (const [key, field] of Object.entries(cfgState.schema)) {
+      if (!field || field.invisible) continue;
+      const name = assignGroupOf(key, field);
+      if (!buckets.has(name)) buckets.set(name, []);
+      buckets.get(name).push(key);
+    }
+
+    let index = 0;
+    for (const [name, keys] of buckets) {
+      if (!keys.length) continue;
+      const groupMeta = CONFIG_GROUPS.find((group) => group.name === name);
+      const section = document.createElement("details");
+      section.className = "cfg-group";
+      section.dataset.group = name;
+      section.open = true;
+      section.style.animationDelay = `${Math.min(index, 8) * 24}ms`;
+      index += 1;
+
+      const summary = document.createElement("summary");
+      summary.className = "cfg-group-head";
+      const groupName = document.createElement("span");
+      groupName.className = "cfg-group-name";
+      groupName.textContent = groupMeta && groupMeta.hint ? `${name} · ${groupMeta.hint}` : name;
+      const count = document.createElement("span");
+      count.className = "cfg-group-count";
+      summary.append(groupName, count);
+      section.append(summary);
+
+      const body = document.createElement("div");
+      body.className = "cfg-rows";
+      for (const key of keys) body.append(createRow(key, cfgState.schema[key]));
+      section.append(body);
+
+      cfgEl.list.append(section);
+      cfgState.groups.push({ name, section, count, keys });
+    }
+
+    if (!cfgState.groups.length) {
+      const empty = document.createElement("p");
+      empty.className = "cfg-empty";
+      empty.textContent = "这个插件没有可编辑的配置项。";
+      cfgEl.list.append(empty);
+    }
+  }
+
+  function refreshConfigVisibility() {
+    const shownByKey = new Map();
+    for (const entry of cfgState.rows) {
+      const ok = isVisible(entry.key, entry.field) && matchesQuery(entry.key, entry.field);
+      shownByKey.set(entry.key, ok);
+      entry.row.hidden = !ok;
+      entry.mark.classList.toggle("is-on", cfgState.dirty.has(entry.key));
+    }
+    for (const group of cfgState.groups) {
+      let shown = 0;
+      for (const key of group.keys) if (shownByKey.get(key)) shown += 1;
+      group.section.hidden = shown === 0;
+      group.count.textContent = String(shown);
+      if (cfgState.query && shown > 0) group.section.open = true;
+    }
+  }
+
+  function refreshConfigMeta() {
+    if (!cfgEl.meta) return;
+    const total = Object.keys(cfgState.schema).length;
+    const parts = [`${total} 项`, `${cfgState.groups.length} 组`];
+    if (cfgState.query) {
+      const matched = cfgState.rows.filter((entry) => !entry.row.hidden).length;
+      parts.push(`匹配 ${matched} 项`);
+    }
+    cfgEl.meta.textContent = parts.join(" · ");
+  }
+
+  function refreshConfig() {
+    refreshConfigVisibility();
+    const count = cfgState.dirty.size;
+    if (cfgEl.save) {
+      cfgEl.save.disabled = count === 0 || cfgState.status !== "ready";
+      cfgEl.save.textContent = count ? `保存 (${count})` : "保存";
+    }
+    if (cfgEl.dirty) {
+      cfgEl.dirty.hidden = count === 0;
+      if (count) cfgEl.dirty.textContent = `${count} 处未保存`;
+    }
+    if (cfgEl.revert) cfgEl.revert.hidden = count === 0;
+    refreshConfigMeta();
+  }
+
+  function setDraft(key, value) {
+    const same = looseEqual(cfgState.values[key], value);
+    cfgState.draft[key] = value;
+    if (same) cfgState.dirty.delete(key);
+    else cfgState.dirty.add(key);
+    refreshConfig();
+  }
+
+  async function saveConfig() {
+    if (!cfgState.dirty.size || cfgState.status !== "ready") return;
+    const patch = {};
+    for (const key of cfgState.dirty) patch[key] = cfgState.draft[key];
+    if (cfgEl.save) {
+      cfgEl.save.disabled = true;
+      cfgEl.save.textContent = "保存中…";
+    }
+    try {
+      const result = await apiPost("config", patch);
+      Object.assign(cfgState.values, patch);
+      cfgState.dirty.clear();
+      cfgState.draft = {};
+      const saved =
+        result && Array.isArray(result.saved)
+          ? result.saved.length
+          : Object.keys(patch).length;
+      toast(`已保存 ${saved} 项`);
+    } catch (error) {
+      toast(`保存失败：${(error && error.message) || error}`, true);
+    } finally {
+      refreshConfig();
+    }
+  }
+
+  function revertConfig() {
+    cfgState.dirty.clear();
+    cfgState.draft = {};
+    // 值回退了，控件状态也要跟着回退：重建一次列表
+    const groups = Array.from(cfgEl.list.querySelectorAll("details"));
+    const openState = new Map(groups.map((group) => [group.dataset.group, group.open]));
+    buildConfigList();
+    for (const group of cfgEl.list.querySelectorAll("details")) {
+      if (openState.has(group.dataset.group)) group.open = openState.get(group.dataset.group);
+    }
+    toast("已撤销改动");
+  }
+
+  function renderConfigFail(message) {
+    if (!cfgEl.list) return;
+    cfgEl.list.textContent = "";
+    const box = document.createElement("div");
+    box.className = "cfg-fail";
+    const strong = document.createElement("strong");
+    strong.textContent = "配置读取失败";
+    const span = document.createElement("span");
+    span.textContent = message;
+    box.append(strong, span);
+    cfgEl.list.append(box);
+    if (cfgEl.meta) cfgEl.meta.textContent = "读取失败";
+  }
+
+  async function loadConfigPage() {
+    if (cfgState.status === "loading" || cfgState.status === "ready") return;
+    cfgState.status = "loading";
+    if (cfgEl.list) {
+      cfgEl.list.textContent = "";
+      for (let index = 0; index < 3; index += 1) {
+        const skeleton = document.createElement("div");
+        skeleton.className = "cfg-skeleton";
+        cfgEl.list.append(skeleton);
+      }
+    }
+    try {
+      const [schema, values] = await Promise.all([
+        apiGet("config/schema"),
+        apiGet("config"),
+      ]);
+      if (!schema || typeof schema !== "object") {
+        throw new Error("配置 schema 为空");
+      }
+      cfgState.schema = schema;
+      cfgState.values = values && typeof values === "object" ? values : {};
+      cfgState.status = "ready";
+      buildConfigList();
+      refreshConfig();
+    } catch (error) {
+      cfgState.status = "failed";
+      renderConfigFail((error && error.message) || String(error));
+      refreshConfig();
+    }
+  }
+
+  if (cfgEl.search) {
+    cfgEl.search.addEventListener("input", () => {
+      cfgState.query = cfgEl.search.value.trim().toLowerCase();
+      refreshConfigVisibility();
+      refreshConfigMeta();
+    });
+  }
+  if (cfgEl.save) cfgEl.save.addEventListener("click", saveConfig);
+  if (cfgEl.revert) cfgEl.revert.addEventListener("click", revertConfig);
+  if (cfgEl.expand) {
+    cfgEl.expand.addEventListener("click", () => {
+      for (const group of cfgState.groups) if (!group.section.hidden) group.section.open = true;
+    });
+  }
+  if (cfgEl.collapse) {
+    cfgEl.collapse.addEventListener("click", () => {
+      for (const group of cfgState.groups) group.section.open = false;
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
+    if (shellEl.dataset.view !== "config") return;
+    event.preventDefault();
+    saveConfig();
+  });
+
+  /* ── 启动 ─────────────────────────────────────────────────────── */
+
+  function bindSdk() {
+    const sdk = getSdk();
+    if (!sdk) {
+      setStatus("error", "Bridge 缺失");
+      return;
+    }
+    if (typeof sdk.onContext === "function") {
+      sdk.onContext((nextContext) => {
+        context = nextContext || context;
+        for (const frame of frames.keys()) postContext(frame);
+      });
+    }
+    try {
+      const pending = sdk.ready();
+      if (pending && typeof pending.then === "function") {
+        pending.then(
+          (nextContext) => {
+            context = nextContext || context;
+            for (const frame of frames.keys()) postContext(frame);
+            setStatus(canBridge() ? "ready" : "idle", canBridge() ? "已连接" : "独立打开");
+          },
+          () => setStatus("error", "Bridge 异常"),
+        );
+      }
+    } catch (error) {
+      setStatus("error", "Bridge 异常");
+    }
+    setStatus(canBridge() ? "ready" : "idle", canBridge() ? "已连接" : "独立打开");
+  }
+
+  function start() {
+    bindSdk();
+    showView("studio");
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+  } else {
+    start();
+  }
+})();

@@ -1,0 +1,547 @@
+/* pages/library.js — 相册工作台：网格 / 瀑布流 / 时间线。 */
+
+import { $, $$, esc, fmtBytes, fmtCount, fmtDay, fmtTime, icon, hydrateIcons, aspectOf, sizeLabel, codeOf, shortModel, delegate, clamp } from '../dom.js';
+import * as store from '../store.js';
+import { state } from '../store.js';
+import { loadThumbs, thumbError } from '../assets.js';
+import { reveal, bindScrollFx, scrollIntoView } from '../motion.js';
+import { emptyState, skeletonCards } from '../ui.js';
+
+let content = null;
+let scrollEl = null;
+let progressEl = null;
+let sentinel = null;
+let thumbObserver = null;
+let loadObserver = null;
+let imgIndex = new Map(); // id -> { img, card, frame }
+let pendingBatch = new Set();
+let unbindScroll = null;
+
+export function initLibrary() {
+  content = $('#content');
+  scrollEl = $('#scroll');
+  progressEl = $('#scroll-progress');
+  unbindScroll = bindScrollFx(scrollEl, { progressEl });
+
+  // 卡片：点击 / 键盘 / 内部按钮
+  delegate(content, 'click', '.media-card', (event, card) => {
+    const actBtn = event.target.closest('[data-act]');
+    if (actBtn) return; // 交给统一动作分发
+    handleCardClick(card);
+  });
+
+  delegate(content, 'keydown', '.media-card', (event, card) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      handleCardClick(card);
+    }
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      moveFocus(card, event.key === 'ArrowRight' ? 1 : -1);
+    }
+  });
+
+  delegate(content, 'focusin', '.media-card', (event, card) => {
+    const id = Number(card.dataset.id);
+    if (Number.isFinite(id)) store.setActive(id);
+  });
+
+  // 空状态里的按钮由 shell 的分发处理；这里只处理「清除筛选」的本地快捷
+  sentinel = document.createElement('div');
+  sentinel.className = 'more-sentinel';
+  sentinel.innerHTML = `<span class="line"></span><span>End of Index</span><span class="line"></span>`;
+
+  if (typeof IntersectionObserver === 'function') {
+    thumbObserver = new IntersectionObserver(
+      (entries) => {
+        const ids = [];
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const card = entry.target;
+          thumbObserver.unobserve(card);
+          const id = Number(card.dataset.id);
+          if (Number.isFinite(id)) ids.push(id);
+        }
+        if (ids.length) queueThumbs(ids);
+      },
+      { root: scrollEl, rootMargin: '420px 0px' }
+    );
+
+    loadObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) store.loadMore();
+      },
+      { root: scrollEl, rootMargin: '600px 0px' }
+    );
+  }
+}
+
+function handleCardClick(card) {
+  const id = Number(card.dataset.id);
+  if (!Number.isFinite(id)) return;
+  // 仅敏感模式：第一次点击只解该张的遮罩，避免误把敏感图直接铺满屏幕
+  if (
+    state.filters.nsfw === 'only' &&
+    card.dataset.nsfw === 'true' &&
+    card.dataset.revealed !== '1'
+  ) {
+    card.dataset.revealed = '1';
+    queueThumbs([id]);
+    return;
+  }
+  if (state.selectMode) {
+    store.toggleSelect(id);
+    syncSelection();
+    return;
+  }
+  store.setActive(id);
+  openViewer(id);
+}
+
+function moveFocus(card, delta) {
+  const cards = $$('.media-card', content);
+  const index = cards.indexOf(card);
+  const next = cards[clamp(index + delta, 0, cards.length - 1)];
+  next?.focus();
+}
+
+function openViewer(id) {
+  window.__galleryOpenViewer?.(id);
+}
+
+/* ── 渲染入口 ─────────────────────────────────────────────────── */
+
+export function renderLibrary() {
+  if (!content) return;
+  const items = state.items;
+
+  if (state.error) {
+    content.innerHTML = emptyState({
+      code: 'ERR',
+      title: '数据读取失败',
+      desc: esc(state.error.message || '未知错误'),
+      tone: 'error',
+      hint: 'CHECK BRIDGE / SESSION',
+      actions: `<button class="btn" type="button" data-act="reload">重新加载</button>`,
+    });
+    hydrateIcons(content);
+    return;
+  }
+
+  if (state.loading && items.length === 0) {
+    content.innerHTML = `<div class="media-surface"><div class="view-grid">${skeletonCards(12)}</div></div>`;
+    return;
+  }
+
+  if (items.length === 0) {
+    content.innerHTML = renderEmpty();
+    hydrateIcons(content);
+    return;
+  }
+
+  const surface = renderSurface(items);
+  content.innerHTML = surface;
+  hydrateIcons(content);
+  imgIndex = new Map();
+  $$('.media-card', content).forEach((card) => {
+    const img = card.querySelector('img');
+    if (img) imgIndex.set(Number(card.dataset.id), { img, card, frame: card.querySelector('.media-frame') });
+  });
+
+  if (state.view === 'masonry') layoutMasonry();
+
+  observeCards();
+  reveal($$('.media-card', content));
+  appendSentinel();
+  observeMasonry();
+  syncSelection();
+}
+
+function renderEmpty() {
+  const hasFilter = store.hasFilters();
+  if (state.route === 'trash') {
+    return emptyState({
+      code: 'EMPTY',
+      title: '回收站是空的',
+      desc: '被移入回收站的资产会出现在这里，图片文件始终保持原样。',
+      hint: 'SOFT DELETE / RECOVERABLE',
+      actions: `<button class="btn" type="button" data-act="open-library">返回相册</button>`,
+    });
+  }
+  if (hasFilter) {
+    const tokens = store.filterTokens();
+    return emptyState({
+      code: '0',
+      title: '没有符合条件的资产',
+      desc: `当前筛选：${tokens.map((token) => `${esc(token.label)} ${esc(token.value)}`).join(' / ')}。清理筛选后重试。`,
+      hint: 'FILTER YIELD ZERO',
+      actions: `<button class="btn is-primary" type="button" data-act="empty-reset">清除筛选</button>`,
+    });
+  }
+  return emptyState({
+    code: '∅',
+    title: '索引里还没有图片',
+    desc: '数据源目录为空，或者尚未扫描。点击右上角「重新扫描」让索引器读取磁盘。',
+    hint: 'NO ASSETS INDEXED',
+    actions: `<button class="btn is-primary" type="button" data-act="reindex">开始扫描</button>`,
+  });
+}
+
+function renderSurface(items) {
+  if (state.view === 'timeline') return renderTimeline(items);
+  if (state.view === 'masonry') return renderMasonry(items);
+  return renderGrid(items);
+}
+
+function renderGrid(items) {
+  return `
+    <div class="media-surface">
+      <div class="view-grid" data-density="${state.density}" role="list">
+        ${items.map(cardMarkup).join('')}
+      </div>
+      <div class="more-foot"></div>
+    </div>`;
+}
+
+function renderMasonry(items) {
+  return `
+    <div class="media-surface">
+      <div class="view-masonry" style="min-height:320px">
+        ${items.map(cardMarkup).join('')}
+      </div>
+    </div>`;
+}
+
+function renderTimeline(items) {
+  const groups = new Map();
+  for (const item of items) {
+    const day = fmtDay(item.created_at);
+    if (!groups.has(day.key)) groups.set(day.key, { day, items: [] });
+    groups.get(day.key).items.push(item);
+  }
+  const sections = Array.from(groups.values())
+    .map(
+      (group) => `
+      <section class="tl-group">
+        <div class="tl-date">
+          <div class="d">${esc(group.day.day)}</div>
+          <div class="m">${esc(group.day.month)} · ${esc(group.day.weekday)}</div>
+          <div class="n">${group.items.length} 项</div>
+          <div class="bar" aria-hidden="true"></div>
+        </div>
+        <div class="tl-rail">
+          <div class="tl-row" role="list">
+            ${group.items.map(cardMarkup).join('')}
+          </div>
+        </div>
+      </section>`
+    )
+    .join('');
+  return `<div class="view-timeline">${sections}</div>`;
+}
+
+/* ── 卡片模板 ─────────────────────────────────────────────────── */
+
+function cardMarkup(item) {
+  const id = Number(item.id);
+  const ar = aspectOf(item);
+  const sensitive = Boolean(item.nsfw);
+  const prompt = String(item.prompt || '').trim();
+  const selected = state.selection.has(id);
+  const label = prompt ? prompt.slice(0, 70) : `${item.name}`;
+  const flags = [
+    item.favorite
+      ? `<span class="media-flag is-fav" title="已收藏">${icon('star-fill')}</span>`
+      : '',
+    sensitive ? `<span class="media-flag is-sensitive" title="敏感内容">${icon('lock')}</span>` : '',
+    state.route === 'trash'
+      ? `<span class="media-flag is-deleted" title="已删除">${icon('trash')}</span>`
+      : '',
+  ].join('');
+
+  const actions =
+    state.route === 'trash'
+      ? `<button class="media-act" type="button" data-act="restore-one" data-id="${id}" aria-label="恢复">
+           ${icon('restore')}
+         </button>`
+      : `<button class="media-act" type="button" data-act="fav-one" data-id="${id}" aria-label="${item.favorite ? '取消收藏' : '收藏'}" aria-pressed="${item.favorite}">
+           ${icon('star')}
+         </button>
+         <button class="media-act" type="button" data-act="nsfw-one" data-id="${id}" aria-label="${sensitive ? '标记为 SFW' : '标记为敏感'}">
+           ${icon(sensitive ? 'unlock' : 'lock')}
+         </button>
+         <span class="fill"></span>
+         <button class="media-act is-danger" type="button" data-act="delete-one" data-id="${id}" aria-label="移入回收站">
+           ${icon('trash')}
+         </button>`;
+
+  return `
+    <article class="media-card" role="listitem" tabindex="0"
+             data-id="${id}" data-ar="${ar.toFixed(4)}" data-nsfw="${sensitive}"
+             aria-selected="${selected}" aria-label="${esc(codeOf(id))} ${esc(label).slice(0, 60)}">
+      <div class="media-frame" style="--ar:${ar.toFixed(4)}">
+        <img alt="" loading="lazy" decoding="async" draggable="false">
+        <span class="media-index">${esc(codeOf(id))}</span>
+        <div class="media-flags">${flags}</div>
+        <div class="media-veil">
+          <div class="veil-inner">
+            ${icon('lock')}
+            <span class="txt">Sensitive</span>
+            <span class="sub">${
+              state.filters.nsfw === 'hide' ? '在筛选中解锁' : '点击预览'
+            }</span>
+          </div>
+        </div>
+        <div class="media-check" aria-hidden="true"></div>
+        <div class="media-actions">${actions}</div>
+        <p class="media-prompt">${esc(prompt || item.name)}</p>
+        <span class="zmd-card-frame" aria-hidden="true"></span>
+        <div class="media-meta">
+          <span>${esc(sizeLabel(item))}</span>
+          <span class="dim">·</span>
+          <span class="dim">${esc(fmtBytes(item.size))}</span>
+          <span class="fill"></span>
+          <span>${esc(fmtTime(item.created_at).slice(0, 5))}</span>
+        </div>
+      </div>
+    </article>`;
+}
+
+/* ── 缩略图按需加载 ───────────────────────────────────────────── */
+
+function observeCards() {
+  const cards = $$('.media-card', content);
+  if (!thumbObserver) {
+    queueThumbs(cards.map((card) => Number(card.dataset.id)));
+    return;
+  }
+  cards.forEach((card) => thumbObserver.observe(card));
+}
+
+function skipThumb(id) {
+  const entry = imgIndex.get(id);
+  if (!entry) return true;
+  if (entry.img.src && entry.frame.classList.contains('is-loaded')) return true;
+  if (entry.frame.dataset.failed === '1') return true;
+  return false;
+}
+
+function queueThumbs(ids) {
+  const wanted = ids.filter((id) => {
+    if (skipThumb(id)) return false;
+    if (pendingBatch.has(id)) return false;
+    const entry = imgIndex.get(id);
+    if (entry && entry.card.dataset.nsfw === 'true' && state.filters.nsfw === 'hide') return false;
+    pendingBatch.add(id);
+    return true;
+  });
+  if (wanted.length === 0) return;
+
+  loadThumbs(wanted)
+    .then((map) => {
+      for (const [id, src] of map) {
+        pendingBatch.delete(id);
+        const entry = imgIndex.get(id);
+        if (!entry) continue;
+        if (!src) {
+          entry.frame.dataset.failed = '1';
+          entry.img.alt = '缩略图不可用';
+          continue;
+        }
+        if (entry.img.src === src) continue;
+        entry.img.addEventListener(
+          'load',
+          () => {
+            entry.frame.classList.add('is-loaded');
+            entry.card.classList.add('is-loaded');
+          },
+          { once: true }
+        );
+        entry.img.addEventListener(
+          'error',
+          () => {
+            entry.frame.dataset.failed = '1';
+            const hint = thumbError(id);
+            if (hint) entry.img.alt = hint;
+          },
+          { once: true }
+        );
+        entry.img.src = src;
+      }
+    })
+    .catch(() => {
+      wanted.forEach((id) => pendingBatch.delete(id));
+    });
+}
+
+/* ── 选择状态 ─────────────────────────────────────────────────── */
+
+export function syncSelection() {
+  if (!content) return;
+  $$('.media-card', content).forEach((card) => {
+    const id = Number(card.dataset.id);
+    card.setAttribute('aria-selected', String(state.selection.has(id)));
+  });
+}
+
+/* ── 瀑布流布局 ───────────────────────────────────────────────── */
+
+let masonryObserver = null;
+
+function layoutMasonry(retry = 0) {
+  const wrap = content?.querySelector('.view-masonry');
+  if (!wrap) return;
+  const width = wrap.getBoundingClientRect().width;
+  if (width < 40) {
+    // 视图刚切换时容器可能还没完成布局，等下一帧再量，避免把卡片全叠在原点
+    if (retry < 4) requestAnimationFrame(() => layoutMasonry(retry + 1));
+    return;
+  }
+  const cards = Array.from(wrap.querySelectorAll('.media-card'));
+  if (cards.length === 0) return;
+
+  const gap = 10;
+  const target = state.density === 'compact' ? 140 : state.density === 'roomy' ? 250 : 196;
+  const cols = clamp(Math.floor((width + gap) / (target + gap)), 2, 6);
+  const colW = (width - gap * (cols - 1)) / cols;
+
+  // 一遍：设定宽度
+  cards.forEach((card) => {
+    card.style.setProperty('--mw', `${colW}px`);
+  });
+  // 二遍：读高度（此时卡片已按宽度布局）
+  const heights = new Array(cols).fill(0);
+  const positions = [];
+  cards.forEach((card) => {
+    const h = card.offsetHeight || 0;
+    let col = 0;
+    for (let i = 1; i < cols; i += 1) {
+      if (heights[i] < heights[col] - 0.5) col = i;
+    }
+    const x = col * (colW + gap);
+    const y = heights[col];
+    positions.push({ x, y });
+    heights[col] = y + h + gap;
+  });
+  // 三遍：写位置
+  cards.forEach((card, index) => {
+    const pos = positions[index];
+    card.style.setProperty('--mx', `${pos.x.toFixed(1)}px`);
+    card.style.setProperty('--my', `${pos.y.toFixed(1)}px`);
+  });
+  wrap.style.height = `${Math.max(0, Math.max(...heights) - gap).toFixed(1)}px`;
+}
+
+/** 宽度变化时重排（窗口缩放 / 检查器开关都会改内容宽度） */
+function observeMasonry() {
+  if (typeof ResizeObserver !== 'function' || !content) return;
+  const wrap = content.querySelector('.view-masonry');
+  if (!wrap) {
+    masonryObserver?.disconnect();
+    masonryObserver = null;
+    return;
+  }
+  if (masonryObserver) masonryObserver.disconnect();
+  let lastWidth = wrap.getBoundingClientRect().width;
+  masonryObserver = new ResizeObserver(() => {
+    const next = wrap.getBoundingClientRect().width;
+    if (Math.abs(next - lastWidth) < 1) return;
+    lastWidth = next;
+    layoutMasonry();
+  });
+  masonryObserver.observe(wrap);
+}
+
+export function relayout() {
+  if (state.view === 'masonry') layoutMasonry();
+}
+/* ── 无限滚动 ─────────────────────────────────────────────────── */
+
+function appendSentinel() {
+  if (!sentinel) return;
+  content.append(sentinel);
+  if (loadObserver) {
+    loadObserver.disconnect();
+    if (state.cursor) loadObserver.observe(sentinel);
+    sentinel.innerHTML = state.cursor
+      ? `<span class="spinner" aria-hidden="true"></span><span>Loading next block</span>`
+      : `<span class="line"></span><span>End of Index · ${fmtCount(state.filtered)} assets</span><span class="line"></span>`;
+  }
+}
+
+/* ── 局部更新 API（供 app.js 在 item 事件时调用） ─────────────── */
+
+export function patchCard(id, patch) {
+  const entry = imgIndex.get(id);
+  if (!entry) return;
+  const { card } = entry;
+  if ('favorite' in patch) {
+    const flagHost = card.querySelector('.media-flags');
+    const existing = flagHost.querySelector('.is-fav');
+    const button = card.querySelector('[data-act="fav-one"]');
+    if (patch.favorite && !existing) {
+      flagHost.insertAdjacentHTML('afterbegin', `<span class="media-flag is-fav" title="已收藏">${icon('star-fill')}</span>`);
+    } else if (!patch.favorite && existing) {
+      existing.remove();
+    }
+    button?.setAttribute('aria-pressed', String(Boolean(patch.favorite)));
+    button?.setAttribute('aria-label', patch.favorite ? '取消收藏' : '收藏');
+  }
+  if ('nsfw' in patch) {
+    card.dataset.nsfw = String(Boolean(patch.nsfw));
+    const flagHost = card.querySelector('.media-flags');
+    const existing = flagHost.querySelector('.is-sensitive');
+    if (patch.nsfw && !existing) {
+      flagHost.insertAdjacentHTML('beforeend', `<span class="media-flag is-sensitive" title="敏感内容">${icon('lock')}</span>`);
+    } else if (!patch.nsfw && existing) {
+      existing.remove();
+    }
+    const nsfwBtn = card.querySelector('[data-act="nsfw-one"]');
+    if (nsfwBtn) {
+      nsfwBtn.innerHTML = icon(patch.nsfw ? 'unlock' : 'lock');
+      nsfwBtn.setAttribute('aria-label', patch.nsfw ? '标记为 SFW' : '标记为敏感');
+    }
+    if (!patch.nsfw) queueThumbs([id]);
+  }
+}
+
+export function scrollToCard(id) {
+  const entry = imgIndex.get(id);
+  if (entry) scrollIntoView(scrollEl, entry.card);
+}
+
+/* ── 追加渲染（无限滚动专用，避免整表重绘丢状态） ─────────────── */
+
+export function appendCards(items) {
+  if (!content || !items || items.length === 0) return;
+  if (state.view === 'timeline') {
+    const top = scrollEl.scrollTop;
+    renderLibrary();
+    scrollEl.scrollTop = top;
+    return;
+  }
+  const grid = content.querySelector('.view-grid, .view-masonry');
+  if (!grid) {
+    renderLibrary();
+    return;
+  }
+  grid.insertAdjacentHTML('beforeend', items.map(cardMarkup).join(''));
+  const cards = $$('.media-card', grid);
+  const fresh = cards.slice(-items.length);
+  fresh.forEach((card) => {
+    const img = card.querySelector('img');
+    if (img) {
+      imgIndex.set(Number(card.dataset.id), { img, card, frame: card.querySelector('.media-frame') });
+    }
+  });
+  if (state.view === 'masonry') layoutMasonry();
+  observeCards();
+  reveal(fresh);
+  appendSentinel();
+  observeMasonry();
+  syncSelection();
+}
+
+export function refreshMetaLabels() {
+  // 数据条里的数字随本地操作变化时，不需重绘整个列表（徽章/计数在 shell 层）
+}

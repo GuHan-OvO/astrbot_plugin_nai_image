@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN" data-ui="endfield">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>相册 · GALLERY</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23FFFA00'/%3E%3Crect x='6' y='6' width='20' height='20' fill='none' stroke='%23191919' stroke-width='2'/%3E%3C/svg%3E">
+
+  <link rel="stylesheet" href="./styles/tokens.css">
+  <link rel="stylesheet" href="./styles/base.css">
+  <link rel="stylesheet" href="./styles/layout.css">
+  <link rel="stylesheet" href="./styles/components.css">
+  <link rel="stylesheet" href="./styles/media.css">
+  <link rel="stylesheet" href="./styles/overlays.css">
+  <link rel="stylesheet" href="./styles/pages.css">
+  <link rel="stylesheet" href="./styles/motion.css">
+  <link rel="stylesheet" href="./styles/endfield.css">
+  <!-- 壳页面（pages/console）以 srcdoc 承载本页：Bridge 走 shim 中继回壳，
+       必须在业务脚本 js/app.js 之前加载。 -->
+  <script src="../bridge-shim.js"></script>
+</head>
+<body>
+  <div class="corner is-tl" aria-hidden="true"></div>
+  <div class="corner is-br" aria-hidden="true"></div>
+
+  <!-- ===================== 应用骨架 ===================== -->
+  <div class="app" id="app"
+       data-nsfw="hide"
+       data-sidebar="expanded"
+       data-inspector="open"
+       data-selectmode="off"
+       data-drawer="closed">
+
+    <!-- 顶栏 -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-brand">
+        <div class="brand-mark" aria-hidden="true">档</div>
+        <div class="brand-text">
+          <b>Gallery</b>
+          <span>Archive / 0.2</span>
+        </div>
+      </div>
+
+      <nav class="crumbs" aria-label="位置">
+        <button class="crumb" type="button" data-action="go-home" id="crumb-root">相册</button>
+        <span class="sep" aria-hidden="true">/</span>
+        <span class="crumb is-current" id="crumb-current">全部资产</span>
+      </nav>
+
+      <div class="topbar-center">
+        <label class="field searchbar" id="search-field">
+          <span class="ico-slot" data-icon="search" aria-hidden="true"></span>
+          <input id="search-input" type="search" autocomplete="off" spellcheck="false"
+                 placeholder="搜索提示词 / 文件名 / 模型" aria-label="搜索资产">
+          <span class="zmd-scan-ticks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="field-hint" aria-hidden="true">/</span>
+          <i class="corner-tick tl" aria-hidden="true"></i>
+          <i class="corner-tick tr" aria-hidden="true"></i>
+          <i class="corner-tick bl" aria-hidden="true"></i>
+          <i class="corner-tick br" aria-hidden="true"></i>
+        </label>
+      </div>
+
+      <div class="topbar-right">
+        <div class="sys-status" id="sys-status" data-state="ready" role="status" aria-live="polite">
+          <i class="dot" aria-hidden="true"></i>
+          <span class="sys-text" id="sys-text">就绪</span>
+        </div>
+        <button class="btn is-icon is-sm is-quiet" type="button" id="btn-palette"
+                aria-label="命令面板" data-tip="命令面板 ⌘K">
+          <span class="ico-slot" data-icon="command"></span>
+        </button>
+        <button class="btn is-icon is-sm is-quiet" type="button" id="btn-refresh"
+                aria-label="重新扫描" data-tip="重新扫描 ⌘R">
+          <span class="ico-slot" data-icon="refresh"></span>
+        </button>
+        <button class="btn is-icon is-sm is-quiet" type="button" id="btn-sidebar"
+                aria-label="折叠侧栏" data-tip="折叠侧栏 ⌘\\">
+          <span class="ico-slot" data-icon="sidebar"></span>
+        </button>
+      </div>
+      <div class="scanline" id="scanline" aria-hidden="true"></div>
+    </header>
+
+    <!-- 侧栏 -->
+    <aside class="sidebar" id="sidebar" aria-label="模块导航">
+      <nav class="nav-group" aria-label="浏览">
+        <div class="nav-group-label">浏览 / Browse</div>
+        <button class="nav-item" type="button" data-route="library" aria-current="page">
+          <span class="ico-slot" data-icon="grid"></span>
+          <span class="label">全部资产</span>
+          <span class="count" id="nav-count-all">—</span>
+          <i class="mini-dot" aria-hidden="true"></i>
+        </button>
+        <button class="nav-item" type="button" data-quick="favorite">
+          <span class="ico-slot" data-icon="star"></span>
+          <span class="label">收藏</span>
+          <span class="count" id="nav-count-fav">—</span>
+        </button>
+        <button class="nav-item" type="button" data-quick="nsfw">
+          <span class="ico-slot" data-icon="eye-off"></span>
+          <span class="label">敏感内容</span>
+          <span class="count" id="nav-count-nsfw">—</span>
+        </button>
+      </nav>
+
+      <nav class="nav-group" aria-label="系统">
+        <div class="nav-group-label">系统 / System</div>
+        <button class="nav-item" type="button" data-route="sources">
+          <span class="ico-slot" data-icon="layers"></span>
+          <span class="label">数据源</span>
+          <span class="count" id="nav-count-src">—</span>
+        </button>
+        <button class="nav-item" type="button" data-route="trash">
+          <span class="ico-slot" data-icon="trash"></span>
+          <span class="label">回收站</span>
+          <span class="count" id="nav-count-trash">—</span>
+        </button>
+      </nav>
+
+      <div class="nav-group">
+        <div class="nav-group-label">视图 / View</div>
+        <button class="nav-item" type="button" data-action="toggle-density">
+          <span class="ico-slot" data-icon="sliders"></span>
+          <span class="label" id="density-label">标准密度</span>
+          <span class="idx" id="density-idx" aria-hidden="true">M</span>
+        </button>
+      </div>
+
+      <div class="rail-foot">
+        <div class="storage-card" id="storage-card">
+          <div class="row"><span>库容量</span><b id="rail-bytes">—</b></div>
+          <div class="meter" id="rail-meter" title="索引字节数"><i style="--v:0%"></i></div>
+          <div class="row is-dim"><span>缓存</span><b id="rail-cache">—</b></div>
+        </div>
+        <div class="rail-tools">
+          <button class="btn is-sm" type="button" id="btn-theme" data-tip="明暗主题">
+            <span class="ico-slot" data-icon="auto"></span>
+            <span class="label" id="theme-label">跟随宿主</span>
+          </button>
+          <button class="btn is-sm" type="button" id="btn-inspector" aria-pressed="true">
+            <span class="ico-slot" data-icon="panel"></span>
+            <span class="label">属性面板</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 主工作区 -->
+    <main class="main" id="main">
+      <div class="page-head" id="page-head"></div>
+      <div class="toolbar" id="toolbar"></div>
+      <div class="workarea" id="workarea">
+        <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+        <div class="scroll" id="scroll" tabindex="-1">
+          <div class="content-rail" id="content"></div>
+        </div>
+      </div>
+      <div class="selection-bar" id="selection-bar" role="region" aria-label="批量操作"></div>
+    </main>
+
+    <!-- 右侧检查器 -->
+    <aside class="inspector" id="inspector" aria-label="属性与筛选">
+      <div class="inspector-head">
+        <span class="u-label" id="inspector-title">Inspector</span>
+        <button class="btn is-icon is-quiet is-sm" type="button" id="btn-inspector-close"
+                aria-label="关闭属性面板" data-tip="关闭面板">
+          <span class="ico-slot" data-icon="chevron-right"></span>
+        </button>
+      </div>
+      <div class="inspector-body" id="inspector-body"></div>
+    </aside>
+
+    <!-- 状态栏 -->
+    <footer class="statusbar" id="statusbar">
+      <span class="seg" id="status-state"><i class="dot"></i><span id="status-state-text">READY</span></span>
+      <span class="seg optional" id="status-scan" hidden>
+        <span class="scanbar" aria-hidden="true"></span>
+        <span>SCANNING</span>
+        <i class="zmd-wave-live" aria-hidden="true"></i>
+      </span>
+      <span class="seg optional"><span>ASSETS</span><b data-count="total" id="status-total">0</b></span>
+      <span class="seg optional"><span>VISIBLE</span><b data-count="filtered" id="status-filtered">0</b></span>
+      <span class="seg optional"><span>SENSITIVE</span><b data-count="nsfw" id="status-nsfw">0</b></span>
+      <span class="fill"></span>
+      <span class="seg" id="status-selected" hidden><span>SELECTED</span><b data-count="selected" id="status-selected-n">0</b></span>
+      <span class="seg optional" id="status-hints">
+        <kbd>⌘K</kbd><span>命令</span>
+        <kbd>␣</kbd><span>预览</span>
+        <kbd>F</kbd><span>收藏</span>
+      </span>
+    </footer>
+
+    <div class="drawer-scrim" id="drawer-scrim" aria-hidden="true"></div>
+  </div>
+
+  <!-- 启动屏 -->
+  <div class="boot" id="boot" aria-hidden="true">
+    <div class="boot-mark">档</div>
+    <div class="boot-title">Archive Terminal</div>
+    <div class="boot-meter" aria-hidden="true"></div>
+    <div class="boot-sub" id="boot-sub">Initializing Index…</div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
