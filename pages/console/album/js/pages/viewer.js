@@ -6,6 +6,7 @@ import { state } from '../store.js';
 import { loadFull, cachedFull, prefetchAdjacent, cachedThumb } from '../assets.js';
 import { runTransition, sharedSwap, wait } from '../motion.js';
 import { toast, anyOverlayOpen } from '../ui.js';
+import { refreshAfterMutation } from './library.js';
 
 let root = null;
 let stage = null;
@@ -87,15 +88,21 @@ export function initViewer() {
     <i class="corner tl"></i><i class="corner tr"></i><i class="corner br"></i><i class="corner bl"></i>
     <i class="edge top"></i><i class="edge bottom"></i><i class="edge left"></i><i class="edge right"></i>
     <i class="ruler-x top"></i><i class="ruler-x bottom"></i><i class="ruler-y left"></i><i class="ruler-y right"></i>
-    <span class="coord tl">ORIGIN 0,0</span>
-    <span class="coord br">—</span>
+    <span class="coord tl" data-coord="tl">ORIGIN 0,0</span>
+    <span class="coord br" data-coord="br">—</span>
     <i class="scan"></i>
   `;
   figure.append(imgEl, analyzerEl);
+  // 图片尺寸变化（加载完成 / 切换 / 缩放窗口）后，分析框要贴合图片边界
+  imgEl.addEventListener('load', () => syncAnalyzerBox());
+  window.addEventListener('resize', () => syncAnalyzerBox());
 
   $('#viewer-close').addEventListener('click', () => closeViewer());
   $('#viewer-side-close').addEventListener('click', () => {
     root.dataset.side = root.dataset.side === 'open' ? 'closed' : 'open';
+    // 侧栏开合会改变图片可用宽度，分析框要跟着重新贴合
+    requestAnimationFrame(() => syncAnalyzerBox());
+    setTimeout(syncAnalyzerBox, 340);
   });
   $('#viewer-prev').addEventListener('click', () => step(-1));
   $('#viewer-next').addEventListener('click', () => step(1));
@@ -115,6 +122,7 @@ export function initViewer() {
 function onKey(event) {
   if (!isOpen()) return;
   if (anyOverlayOpen() && document.querySelector('.modal-mask.is-open, .drawer-mask.is-open')) return;
+  let handled = true;
   switch (event.key) {
     case 'ArrowLeft':
       event.preventDefault();
@@ -143,9 +151,17 @@ function onKey(event) {
       event.preventDefault();
       root.dataset.side = root.dataset.side === 'open' ? 'closed' : 'open';
       break;
+    case ' ':
+      // 空格在查看器外是「打开查看器」；已经打开时不该再触发一次切换动画
+      event.preventDefault();
+      break;
     default:
+      handled = false;
       break;
   }
+  // 查看器在捕获阶段已经消费掉这些键：拦住冒泡，否则 shell.js 的全局快捷键会再执行一遍
+  // （F 会连发两次收藏、互相抵消）。只对「查看器打开 + 本模块已处理」的键生效。
+  if (handled) event.stopPropagation();
 }
 
 export function isOpen() {
@@ -185,6 +201,9 @@ export async function openViewer(id, { fromCard = null } = {}) {
   }
 
   currentId = id;
+  // 宽屏默认展开右侧信息栏：点开放大就该直接看到 prompt / 参数 / 收藏与删除，
+  // 而不是先看到一张孤零零的大图。窄屏空间不够，默认收起（右侧箭头可展开）。
+  root.dataset.side = window.innerWidth >= 1100 ? 'open' : 'closed';
   store.setActive(id);
   renderSide(item);
   renderFoot(item);
@@ -205,42 +224,55 @@ export async function openViewer(id, { fromCard = null } = {}) {
   }
   figure.dataset.dir = 'none';
   figure.classList.remove('is-swapping');
+  requestAnimationFrame(() => syncAnalyzerBox());
+  setTimeout(syncAnalyzerBox, 380);
 
   document.getElementById('viewer-close')?.focus({ preventScroll: true });
 
-  // 原图渐进加载
-  loadFull(item).then((src) => {
-    if (!src || currentId !== id) return;
-    if (imgEl.src === src) return;
-    const preload = new Image();
-    preload.onload = () => {
-      imgEl.src = src;
-      figure.classList.add('is-loaded');
-      updateZoomHint(item);
-    };
-    preload.onerror = () => toast('原图读取失败', { tone: 'err' });
-    preload.src = src;
-  });
+  // 原图渐进加载：load 状态写进 data-load，供样式区分「加载中 / 已就绪 / 不可用」
+  figure.dataset.load = thumb ? 'loading' : 'loading';
+  loadFull(item)
+    .then((src) => {
+      if (currentId !== id) return;
+      if (!src) {
+        figure.dataset.load = 'failed';
+        return;
+      }
+      if (imgEl.src === src) return;
+      const preload = new Image();
+      preload.onload = () => {
+        imgEl.src = src;
+        figure.classList.add('is-loaded');
+        figure.dataset.load = 'ready';
+        updateZoomHint(item);
+      };
+      preload.onerror = () => {
+        figure.dataset.load = 'failed';
+        toast('原图读取失败', { tone: 'err' });
+      };
+      preload.src = src;
+    })
+    .catch(() => {
+      figure.dataset.load = 'failed';
+    });
   prefetchAdjacent(state.items[state.items.indexOf(item) + 1]);
 }
 
 export function closeViewer() {
-  if (!isOpen()) return;
+  if (!isOpen()) return undefined;
   const id = currentId;
   const cardImg = document.querySelector(`.media-card[data-id="${id}"] img`);
   const cardEl = cardImg?.closest?.('.media-card') || null;
   const mutate = () => {
     root.classList.remove('is-open');
   };
-  if (cardEl) {
-    sharedSwap(figure, cardEl, mutate);
-  } else {
-    mutate();
-  }
+  const swap = cardEl ? sharedSwap(figure, cardEl, mutate) : (mutate(), null);
   currentId = null;
   store.setActive(null);
   const search = $('#search-input');
   if (search) search.focus({ preventScroll: true });
+  // 交给调用方：转场结束后再重绘列表（删除/恢复会改 state.items）
+  return swap || undefined;
 }
 
 function step(delta) {
@@ -286,19 +318,49 @@ function switchTo(id, dir) {
   renderFoot(item);
   updateAnalyzer(item);
 
-  loadFull(item).then((src) => {
-    if (!src || seq !== loadSeq) return;
-    const preload = new Image();
-    preload.onload = () => {
+  figure.dataset.load = 'loading';
+  loadFull(item)
+    .then((src) => {
       if (seq !== loadSeq) return;
-      imgEl.src = src;
-      figure.classList.add('is-loaded');
-      figure.classList.remove('is-swapping');
-      updateZoomHint(item);
-    };
-    preload.src = src;
-  });
+      if (!src) {
+        figure.dataset.load = 'failed';
+        return;
+      }
+      const preload = new Image();
+      preload.onload = () => {
+        if (seq !== loadSeq) return;
+        imgEl.src = src;
+        figure.classList.add('is-loaded');
+        figure.classList.remove('is-swapping');
+        figure.dataset.load = 'ready';
+        updateZoomHint(item);
+      };
+      preload.onerror = () => {
+        if (seq !== loadSeq) return;
+        figure.dataset.load = 'failed';
+      };
+      preload.src = src;
+    })
+    .catch(() => {
+      if (seq === loadSeq) figure.dataset.load = 'failed';
+    });
   prefetchAdjacent(state.items[state.items.findIndex((row) => row.id === id) + 1]);
+}
+
+/** 分析框贴合图片：坐标标记必须落在真实像素边界上，不能铺满整个视口 */
+function syncAnalyzerBox() {
+  if (!analyzerEl || !imgEl) return;
+  const rect = imgEl.getBoundingClientRect();
+  const fig = figure.getBoundingClientRect();
+  if (rect.width < 8 || rect.height < 8) {
+    analyzerEl.style.opacity = '0';
+    return;
+  }
+  analyzerEl.style.inset = 'auto';
+  analyzerEl.style.left = `${Math.round(rect.left - fig.left)}px`;
+  analyzerEl.style.top = `${Math.round(rect.top - fig.top)}px`;
+  analyzerEl.style.width = `${Math.round(rect.width)}px`;
+  analyzerEl.style.height = `${Math.round(rect.height)}px`;
 }
 
 /** 分析框读数：全部来自真实元数据，不编造 */
@@ -313,6 +375,7 @@ function updateAnalyzer(item) {
   if (br) {
     br.textContent = item.width && item.height ? `W ${item.width} · H ${item.height}` : 'DIM UNKNOWN';
   }
+  syncAnalyzerBox();
 }
 
 function updateZoomHint(item) {
@@ -438,16 +501,22 @@ function renderSide(item) {
   foot.querySelector('[data-vact="fav"]')?.addEventListener('click', toggleFavorite);
   foot.querySelector('[data-vact="nsfw"]')?.addEventListener('click', toggleNsfw);
   foot.querySelector('[data-vact="delete"]')?.addEventListener('click', async () => {
-    const ok = await store.deleteItems([currentId]);
-    if (ok) {
+    const removed = await store.deleteItems([currentId]);
+    if (removed > 0) {
       toast('已移入回收站', { tone: 'ok' });
-      closeViewer();
+      await closeViewer();
+      refreshAfterMutation(); // items 事件没有渲染层消费者，删完必须显式重绘列表
+    } else {
+      // 后端一条也没删（已删 / 不存在）：以服务端为准重取一页
+      await store.loadFirst();
     }
   });
   foot.querySelector('[data-vact="restore"]')?.addEventListener('click', async () => {
-    await store.restoreItems([currentId]);
+    const restored = await store.restoreItems([currentId]);
     toast('已恢复', { tone: 'ok' });
-    closeViewer();
+    await closeViewer();
+    if (restored > 0) refreshAfterMutation();
+    else await store.loadFirst();
   });
 }
 

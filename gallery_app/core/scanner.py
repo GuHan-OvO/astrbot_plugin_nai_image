@@ -110,6 +110,11 @@ def scan_source(
             progress(result)
 
     db.mark_source_scanned(conn, source_id)
+    # 对账：磁盘上已消失的文件不该继续占着索引（否则列表出坏卡、stats 虚高）。
+    try:
+        result["pruned"] = db.prune_missing(conn, source_id, Path(source["root"]))
+    except OSError:
+        result["pruned"] = 0
     result["elapsed"] = round(time.time() - started, 2)
     return result
 

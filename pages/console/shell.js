@@ -2,18 +2,15 @@
  *
  * 三件事：
  *   1) 左栏切换 生图台 / 相册 / 配置；
- *   2) 生图台与相册是既有独立页面，搬进 console/studio、console/album 后由本壳
- *      以 iframe 承载，并充当中转站：子页里的 bridge-shim.js 把 apiGet/apiPost
- *      发给壳，壳用自己持有的真 window.AstrBotPluginView 调宿主，再把结果发回。
+ *   2) 三个视图**同在一个文档里**（`index.html` 一次性内联），靠
+ *      `#console[data-view]` 与各 `[data-view-panel][hidden]` 切换；没有 iframe，
+ *      也没有 srcdoc 注入。宿主面板内嵌时用 `window.AstrBotPluginView` 走
+ *      postMessage；直接打开 content_path（调试）时退回同源 fetch。
  *   3) 配置页在壳内原生渲染（读 schema + 当前值，改动进 patch，保存后计入 dirty）。
  *
- * 为什么子页不用 <iframe src> 加载：
- *   宿主给插件页的响应带 Content-Security-Policy: frame-ancestors 'self'。宿主把
- *   插件页放进 sandbox="allow-scripts allow-forms allow-downloads"（无
- *   allow-same-origin）的 iframe，壳页的 origin 因此是 opaque；再嵌同源 iframe 会被
- *   frame-ancestors 判为非同源祖先而 ERR_BLOCKED_BY_RESPONSE。改用 srcdoc 注入
- *   （local scheme 文档不做 frame-ancestors 检查），并把页面里的相对 URL 按子目录
- *   前缀重写 —— srcdoc 的 base URL 继承壳页面，正是 .../views/console/_t/<token>/。
+ * 历史说明：V3 之前子页是独立 HTML + `bridge-shim.js` 两跳中继；三视图合并后
+ * 那条链路已经不存在，`bridge-shim.js`、`album/index.html`、`studio/index.html`
+ * 与 `studio/app.css` 已确认无引用并移出仓库（见 docs/audit/AUDIT-ISSUES.md AUD-31）。
  */
 (function bootstrapConsoleShell() {
   "use strict";
@@ -480,14 +477,37 @@ const VIEW_KEY = "nai.console.view";
     }
 
     const input = document.createElement("input");
-    input.type = "text";
+    // 密钥类字段：后端只回掩码（已配置/空），输入框用 password 且不参与自动填充。
+    // 留空即「不修改」，要清空该键请显式填一个占位后清掉（后端见掩码会跳过）。
+    const secret = isSecretKey(key);
+    input.type = secret ? "password" : "text";
+    if (secret) {
+      input.autocomplete = "new-password";
+      input.placeholder = "已配置：留空表示不修改";
+    }
     input.className = "cfg-input";
     if (field && field._special === "select_provider") {
       input.placeholder = "留空使用默认 provider";
     }
-    input.value = text;
+    input.value = secret && text === "已配置" ? "" : text;
     input.addEventListener("input", () => setDraft(key, input.value));
     return input;
+  }
+
+  /** 与后端 `_is_secret_config_key` 保持同一套形状判定。 */
+  function isSecretKey(key) {
+    const name = String(key || "").trim().toLowerCase();
+    if (!name) return false;
+    return (
+      name.endsWith("_key") ||
+      name.endsWith("_token") ||
+      name.endsWith("_secret") ||
+      name.endsWith("_password") ||
+      name.includes("api_key") ||
+      name.includes("token") ||
+      name.includes("secret") ||
+      name.includes("password")
+    );
   }
 
   function createRow(key, field) {
@@ -653,7 +673,13 @@ const VIEW_KEY = "nai.console.view";
         result && Array.isArray(result.saved)
           ? result.saved.length
           : Object.keys(patch).length;
-      toast(`已保存 ${saved} 项`);
+      // 写盘 ≠ 生效：运行期配置在插件初始化时读一次，必须明确告诉用户要重载。
+      const needsReload = Boolean(result && result.requires_reload);
+      toast(
+        needsReload
+          ? `已保存 ${saved} 项 · 需重载插件才生效（插件管理 → 重载）`
+          : `已保存 ${saved} 项`
+      );
     } catch (error) {
       toast(`保存失败：${(error && error.message) || error}`, true);
     } finally {
@@ -777,14 +803,16 @@ const VIEW_KEY = "nai.console.view";
 
   function start() {
     bindSdk();
-    showView("studio");
+    // 先读上次视图再写：原来的顺序是「先 showView('studio') → 触发一次 POST，
+    // 再去 GET 上次视图」，POST 先落地时读回来的就是刚写进去的 studio，
+    // 表现为「上次停在相册」随机失效。
     readStoredView()
       .then((saved) => {
         /* 只恢复「生图台/相册」两种工作视图。配置是低频设置页，
            若上次停在配置，重新进入仍回到生图台，否则每次打开控制台都落在设置里。 */
-        if (saved === "album") showView("album");
+        showView(saved === "album" ? "album" : "studio");
       })
-      .catch(() => {});
+      .catch(() => showView("studio"));
   }
 
   if (document.readyState === "loading") {

@@ -403,17 +403,52 @@ def list_images(
     }
 
 
-def get_image(conn: sqlite3.Connection, image_id: int) -> dict[str, Any] | None:
-    row = conn.execute(
+def get_image(
+    conn: sqlite3.Connection,
+    image_id: int,
+    *,
+    allow_nsfw: bool = True,
+    allow_deleted: bool = True,
+) -> dict[str, Any] | None:
+    """按 id 取一行。
+
+    可见性谓词与 ``list_images`` 共用同一套语义：不需要显示敏感/回收站内容的调用方
+    （缩略图、原图、批量缩略图）必须显式关掉，否则「前端遮罩」会变成唯一防线。
+    """
+    sql = (
         "SELECT i.*, s.name AS source_name, s.root AS source_root "
-        "FROM images i JOIN sources s ON s.id = i.source_id WHERE i.id = ?",
-        (image_id,),
-    ).fetchone()
+        "FROM images i JOIN sources s ON s.id = i.source_id WHERE i.id = ?"
+    )
+    params: list[Any] = [image_id]
+    if not allow_nsfw:
+        sql += " AND i.nsfw = 0"
+    if not allow_deleted:
+        sql += " AND i.deleted_at IS NULL"
+    row = conn.execute(sql, tuple(params)).fetchone()
     if not row:
         return None
     item = _row_to_item(row)
     item["source_root"] = row["source_root"]
     return item
+
+
+def prune_missing(conn: sqlite3.Connection, source_id: int, root: Path) -> int:
+    """删除索引里「文件已不在磁盘上」的行（只删索引，不动磁盘文件）。
+
+    扫描只做 UPSERT 时，外部删除（硬删、历史轮转、手动清理）会留下脏记录：
+    列表出现坏卡、stats 虚高、缩略图 500。这里做一次对账，文件还在的行一律保留。
+    """
+    rows = conn.execute(
+        "SELECT id, rel_path FROM images WHERE source_id = ?", (source_id,)
+    ).fetchall()
+    gone = [row["id"] for row in rows if not (root / str(row["rel_path"])).is_file()]
+    if not gone:
+        return 0
+    for start in range(0, len(gone), 400):
+        chunk = gone[start : start + 400]
+        marks = ", ".join("?" for _ in chunk)
+        conn.execute(f"DELETE FROM images WHERE id IN ({marks})", tuple(chunk))
+    return len(gone)
 
 
 def set_nsfw(conn: sqlite3.Connection, image_id: int, value: bool) -> bool:

@@ -375,7 +375,8 @@ export async function refreshStats() {
       emit('chrome', { stats: true });
     }
   } catch {
-    /* 统计失败不影响浏览 */
+    /* 统计失败不影响浏览；但要允许下次重试——否则一次失败就让「缩略图缓存」永远停在 0 B */
+    statsPulled = false;
   }
 }
 

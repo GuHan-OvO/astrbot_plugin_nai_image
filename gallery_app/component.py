@@ -205,6 +205,11 @@ class GalleryComponent:
             favorite_only=bool(body.get("favorite")),
         )
         data["stats"] = await self._db(dbmod.stats, self._conn)
+        # dbmod.stats 只统计索引库（bytes），不含缩略图目录；list 的 stats 也补上 cache_bytes，
+        # 否则前端 `stats.cache_bytes ?? 0` 会一直显示 0 B（真实缓存可能已有几 MB）。
+        data["stats"]["cache_bytes"] = await asyncio.to_thread(
+            thumbs.cache_bytes, self.thumb_dir
+        )
         data["sources"] = await self._db(dbmod.list_sources, self._conn)
         data["scan"] = self._scan_state
         return json_response({"status": "ok", "data": data})
@@ -251,36 +256,58 @@ class GalleryComponent:
 
     async def api_delete(self) -> Any:
         body = await web_request.json(default={})
-        ids = self._parse_ids(body)
+        ids, truncated = self._parse_ids(body)
         if not ids:
             return error_response("ids 无效", status_code=400)
         removed = await self._db(dbmod.soft_delete, self._conn, ids)
-        return json_response({"status": "ok", "data": {"removed": removed}})
+        return json_response(
+            {
+                "status": "ok",
+                "data": {
+                    "removed": removed,
+                    "requested": len(ids),
+                    "skipped": max(0, len(ids) - removed),
+                    "truncated": truncated,
+                },
+            }
+        )
 
     async def api_restore(self) -> Any:
         body = await web_request.json(default={})
-        ids = self._parse_ids(body)
+        ids, truncated = self._parse_ids(body)
         if not ids:
             return error_response("ids 无效", status_code=400)
         restored = await self._db(dbmod.restore, self._conn, ids)
-        return json_response({"status": "ok", "data": {"restored": restored}})
+        return json_response(
+            {
+                "status": "ok",
+                "data": {
+                    "restored": restored,
+                    "requested": len(ids),
+                    "skipped": max(0, len(ids) - restored),
+                    "truncated": truncated,
+                },
+            }
+        )
 
     @staticmethod
-    def _parse_ids(body: Any) -> list[int]:
+    def _parse_ids(body: Any) -> tuple[list[int], bool]:
+        """解析 id 列表；返回 (ids, 是否因 500 上限被截断)。"""
         if not isinstance(body, dict):
-            return []
+            return [], False
         raw = body.get("ids")
         if raw is None and "id" in body:
             raw = [body.get("id")]
         if not isinstance(raw, (list, tuple)):
-            return []
+            return [], False
         result: list[int] = []
         for item in raw:
             try:
                 result.append(int(item))
             except (TypeError, ValueError):
                 continue
-        return result[:500]
+        trimmed = len(result) > 500
+        return result[:500], trimmed
 
     @staticmethod
     def _wants_data_url() -> bool:
@@ -306,7 +333,9 @@ class GalleryComponent:
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"{LOG_TAG} 缩略图生成失败 {item['name']}: {exc!r}")
-            return error_response("缩略图生成失败", status_code=500)
+            # 缩略图做不出来（典型：上游把错误页当图片存成了 .img）属于「这张不可用」，
+            # 不是服务端故障：返回 404 让前端按失败卡处理，别用 500 污染监控与日志。
+            return error_response("缩略图不可用", status_code=404)
         if self._wants_data_url():
             raw = await asyncio.to_thread(thumb_path.read_bytes)
             return json_response(
@@ -327,14 +356,25 @@ class GalleryComponent:
     async def api_thumbs(self) -> Any:
         """批量缩略图。页面在 sandbox iframe 里无法直接 <img> 拉图，一次性取回。"""
         body = await web_request.json(default={})
-        ids = self._parse_ids(body)
+        ids, _truncated = self._parse_ids(body)
         if not ids:
             return error_response("ids 无效", status_code=400)
         ids = ids[:48]
+        # 批量取图同样受可见性约束：只有调用方声明要显示敏感内容时才允许取敏感图。
+        allow_nsfw = str(body.get("nsfw") or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+            "show",
+            "only",
+        )
         max_size = int(self.config.get("thumb_max_size", 320) or 320)
         results: list[dict[str, Any]] = []
         for image_id in ids:
-            item = await self._db(dbmod.get_image, self._conn, image_id)
+            item = await self._db(
+                dbmod.get_image, self._conn, image_id, allow_nsfw=allow_nsfw
+            )
             path = self._safe_media_path(item) if item else None
             if item is None or path is None:
                 results.append({"id": image_id, "data_url": None, "error": "图片不存在"})
@@ -357,6 +397,11 @@ class GalleryComponent:
         if image is None:
             return error_response("图片不存在", status_code=404)
         path, item = image
+        mime = self._guess_mime(item)
+        if mime == "application/octet-stream":
+            # 未知扩展名（历史脏数据里的 .img 占位页）不当作可显示图片下发。
+            logger.warning(f"{LOG_TAG} 非图片资源，拒绝下发 {item['name']}")
+            return error_response("该记录不是可显示的图片", status_code=404)
         if self._wants_data_url():
             raw = await asyncio.to_thread(path.read_bytes)
             return json_response(
@@ -364,12 +409,12 @@ class GalleryComponent:
                     "status": "ok",
                     "data": {
                         "id": item["id"],
-                        "data_url": self._data_url(raw, self._guess_mime(item)),
+                        "data_url": self._data_url(raw, mime),
                     },
                 }
             )
         headers = {"Cache-Control": "public, max-age=3600"}
-        return file_response(path, content_type=self._guess_mime(item), headers=headers)
+        return file_response(path, content_type=mime, headers=headers)
 
     async def _resolve_image(self) -> tuple[Path, dict[str, Any]] | None:
         query = web_request.query
@@ -378,13 +423,32 @@ class GalleryComponent:
             image_id = int(raw)
         except (TypeError, ValueError):
             return None
-        item = await self._db(dbmod.get_image, self._conn, image_id)
+        # 敏感/回收站内容必须由请求方显式索取（nsfw=1 / deleted=1）。
+        # 默认按 list 的默认口径：隐藏敏感、只要未删除。
+        allow_nsfw = self._query_flag("nsfw")
+        allow_deleted = self._query_flag("deleted")
+        item = await self._db(
+            dbmod.get_image,
+            self._conn,
+            image_id,
+            allow_nsfw=allow_nsfw,
+            allow_deleted=allow_deleted,
+        )
         if not item:
             return None
         path = self._safe_media_path(item)
         if path is None:
             return None
         return path, item
+
+    @staticmethod
+    def _query_flag(name: str) -> bool:
+        """查询参数里的开关：1/true/yes/show/only 都算开启。"""
+        try:
+            raw = web_request.query.get(name) if hasattr(web_request.query, "get") else None
+        except Exception:  # noqa: BLE001 - 缺请求上下文时按默认（关闭）处理
+            raw = None
+        return str(raw or "").strip().lower() in ("1", "true", "yes", "on", "show", "only")
 
     def _safe_media_path(self, item: dict[str, Any]) -> Path | None:
         root = Path(str(item["source_root"])).resolve()
