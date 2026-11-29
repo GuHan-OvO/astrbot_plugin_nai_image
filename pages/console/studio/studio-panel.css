@@ -429,6 +429,13 @@
 #view-studio .merge-steps {
   display: flex;
   flex-direction: column;
+  /* 链路里每一步都是完整提示词，动辄上千字：不限高时这个面板会把结果图顶到
+     好几屏之外（窄屏尤其明显，实测 293px 宽、两步长提示词 → 面板 647px）。
+     限制可视高度、内部滚动，全文仍可读到。 */
+  max-height: 180px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 #view-studio .merge-step {
