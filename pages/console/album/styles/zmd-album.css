@@ -548,6 +548,14 @@
   min-width: 0;
 }
 
+/* 页头按「主列实际宽度」响应，而不是视口宽度：侧栏折叠、检查器开关都会改变主列。
+   检查器展开时 1024 视口的主列只有 484px，标题块 + 铭牌 + 动作按钮一行放不下；
+   原来靠把 title-main 压到 0 宽硬塞，结果 h1 中文逐字竖排、铭牌越过卡片右边界。
+   具体规则在 §11 断点末尾（@container 不带特异性，必须写在基础规则之后）。 */
+.app .main {
+  container-type: inline-size;
+}
+
 .app .toolbar {
   grid-area: tools;
   min-height: var(--toolbar);
@@ -627,7 +635,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
+  /* 96px ≈ 「全部资产」一行不换行的宽度：再小 h1 会逐字换成竖排。
+     原 min-width:0 让它在 1024 视口直接塌成 0 宽。 */
+  min-width: 96px;
   flex: 1 1 auto;
 }
 
@@ -774,6 +784,8 @@
   gap: var(--sp-2);
   flex: 0 0 auto;
   padding-top: 6px;
+  /* 换行后仍靠右对齐（标尺自己会撑满剩余宽度） */
+  margin-left: auto;
 }
 
 .app .page-ruler {
@@ -1353,6 +1365,21 @@
   }
 
   .app .statusbar .seg.optional {
+    display: none;
+  }
+}
+
+/* 页头按主列宽度重排（@container 不带特异性，所以放在所有基础规则之后）。
+   700px：标题块 + 铭牌一行放得下，动作按钮掉到第二行；
+   520px：连铭牌都保不住，整块让位（信息在 tagline 与工具栏徽标里重复）。 */
+@container (max-width: 700px) {
+  .app .page-head {
+    flex-wrap: wrap;
+  }
+}
+
+@container (max-width: 520px) {
+  .app .page-plate {
     display: none;
   }
 }

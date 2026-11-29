@@ -780,7 +780,9 @@
 
 #view-studio .slot-head {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) 96px minmax(0, 1.6fr) 44px;
+  /* 第 4 列放「全局启用/全局生效 + 删除」两个按钮：实测两键合计 100px，
+     原实现只给 44px，导致第二个按钮越过卡片右边界、被 overflow:hidden 裁掉 43px。 */
+  grid-template-columns: minmax(0, 1.2fr) 96px minmax(0, 1.6fr) 104px;
   gap: 5px;
   padding: 0 6px 4px;
   border-bottom: 1px solid var(--line-dim);
@@ -800,7 +802,7 @@
 
 #view-studio .slot-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) 96px minmax(0, 1.6fr) 44px;
+  grid-template-columns: minmax(0, 1.2fr) 96px minmax(0, 1.6fr) 104px;
   gap: 5px;
   align-items: center;
 }
@@ -828,11 +830,26 @@
   gap: 3px;
 }
 
+/* 两个动作按钮不参与「各自撑满」：删除按钮固定宽度，全局启用按钮吃掉剩余空间 */
+#view-studio .slot-row-actions > .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+#view-studio .slot-row-actions > .btn-slot-apply {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 #view-studio .btn-slot-apply {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
+  /* 宽度由 flex 分配：它和「删除」并排放在 104px 的动作列里，
+     原来的 width:100% 会把整列吃满、把「删除」挤到卡片外。 */
+  width: auto;
+  min-width: 0;
+  padding: 0 4px;
   height: 28px;
   background: var(--surface-1);
   border: 1px solid var(--line);
@@ -1082,9 +1099,11 @@
     min-height: 240px;
   }
 
+  /* 动作列同样要给足两键的宽度（48 + 3 + 53 = 104px）：原 44px 在 390px
+     视口下让「删除」越出卡片 22px。 */
   #view-studio .slot-head,
   #view-studio .slot-row {
-    grid-template-columns: minmax(0, 1fr) 76px 44px;
+    grid-template-columns: minmax(0, 1fr) 76px 104px;
   }
 
   #view-studio .slot-head span:nth-child(3),

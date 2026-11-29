@@ -359,6 +359,9 @@
   line-height: 1.5;
   letter-spacing: 0;
   max-width: 96ch;
+  /* 说明里常出现 plugin_data/… 这类长路径：默认只在空格/汉字处断行，
+     窄屏下整段会越出面板 5~7px。允许在任意处断行。 */
+  overflow-wrap: anywhere;
 }
 
 .cfg-row.is-readonly .cfg-control {

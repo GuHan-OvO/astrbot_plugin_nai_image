@@ -2467,6 +2467,25 @@ button,
   bottom: calc(100% + 8px);
 }
 
+/* 顶栏例外：它贴在视口最上沿，向上弹会整体跑到视口外被裁掉
+   （实测 hover #btn-sidebar 时气泡 top = -33.4px）。顶栏一律向下弹，
+   落在内容区上，仍然不会盖住按钮本身。 */
+.app .topbar [data-tip]:hover::after,
+.app .topbar [data-tip]:focus-visible::after {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+/* 窄屏下顶栏右侧按钮的提示改为右对齐，否则居中的气泡会越过视口右边被裁 */
+@media (max-width: 767px) {
+  .app .topbar .topbar-right [data-tip]:hover::after,
+  .app .topbar .topbar-right [data-tip]:focus-visible::after {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+}
+
 @keyframes zmd-toast-life {
   from {
     transform: scaleX(1);
