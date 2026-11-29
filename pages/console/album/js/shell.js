@@ -807,6 +807,9 @@ export function renderToolbar() {
   }
 
   const isTrash = state.route === 'trash';
+  // 隐藏敏感模式下，被筛掉的敏感图在列表里是「不存在」的——用户会以为生图台的图
+  // 没被索引。把数量直接挂在筛选按钮上，点一下就能看到。
+  const hiddenNsfw = state.filters.nsfw === 'hide' ? Number(state.stats.nsfw ?? 0) : 0;
   const chips = isTrash
     ? `
       <button class="chip is-compact" type="button" data-chip="all" aria-pressed="${!store.hasFilters()}">全部回收项</button>
@@ -818,9 +821,10 @@ export function renderToolbar() {
       <button class="chip is-compact" type="button" data-chip="favorite" aria-pressed="${state.filters.favorite}">收藏 <span class="n">${state.stats.favorite ?? 0}</span></button>
       <button class="chip is-compact" type="button" data-chip="days" aria-pressed="${state.filters.days === 7}">近 7 天</button>
       <button class="chip is-compact" type="button" data-chip="orient" aria-pressed="${state.filters.orient === 'portrait'}">竖图</button>
-      <button class="chip is-compact" type="button" data-chip="nsfw" aria-pressed="${state.filters.nsfw !== 'hide'}">
+      <button class="chip is-compact" type="button" data-chip="nsfw" aria-pressed="${state.filters.nsfw !== 'hide'}"
+              ${hiddenNsfw > 0 ? `data-tip="另有 ${hiddenNsfw} 张敏感内容未显示，点此显示"` : ''}>
         <span class="ico-slot" data-icon="${state.filters.nsfw === 'hide' ? 'eye-off' : 'eye'}"></span>
-        ${state.filters.nsfw === 'only' ? '仅敏感' : state.filters.nsfw === 'show' ? '含敏感' : '隐藏敏感'}
+        ${state.filters.nsfw === 'only' ? '仅敏感' : state.filters.nsfw === 'show' ? '含敏感' : `隐藏敏感${hiddenNsfw > 0 ? ` <span class="n">${hiddenNsfw}</span>` : ''}`}
       </button>`;
 
   const viewSeg = `

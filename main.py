@@ -2323,8 +2323,27 @@ class NAIGenerateImagePlugin(Star):
                 f"parameters={parameters_path or 'OFF'} "
                 f"cleanup={removed} limit={self.image_history_limit}"
             )
+            await self._index_saved_image(image_path)
         except Exception as e:
             logger.warning(f"{LOG_TAG} [history] 保存或清理失败，不影响本次出图: {e!r}")
+
+    async def _index_saved_image(self, image_path: Path) -> None:
+        """把刚归档的图片立刻写进相册索引。
+
+        相册的自动扫描只在插件加载时跑一次，之后生成的图要等手动「重新扫描」
+        才进索引——用户会以为生图台的图「没被扫到」。这里保存完就做一次单文件
+        upsert（O(1)），失败只记日志。
+        """
+        gallery = getattr(self, "_gallery", None)
+        if gallery is None:
+            return
+        try:
+            result = await gallery.index_file(image_path)
+        except Exception as e:  # noqa: BLE001 - 索引失败不能影响出图
+            logger.warning(f"{LOG_TAG} [gallery] 增量索引失败，不影响本次出图: {e!r}")
+            return
+        if not result or not result.get("indexed"):
+            logger.debug(f"{LOG_TAG} [gallery] 跳过增量索引: {result}")
 
     def _usage_stats_store(self) -> UsageStatsStore | None:
         """返回用量统计仓库；插件数据目录不可用时返回 ``None``。

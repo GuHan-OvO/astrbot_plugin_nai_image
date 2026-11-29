@@ -18,6 +18,47 @@ from . import sources, thumbs
 ProgressFn = Callable[[dict[str, Any]], None]
 
 
+def _build_row(
+    adapter,
+    path: Path,
+    root: Path,
+    source_id: int,
+) -> tuple[str, dict[str, Any]]:
+    """解析单个文件并组装成 images 表的一行。
+
+    ``scan_source`` 与 ``index_path`` 共用这一段，保证「扫描入库」和「生成后即时入库」
+    对同一个文件给出完全一致的记录（尺寸、提示词、NSFW 判定都一样）。
+    """
+    rel_path = path.relative_to(root).as_posix()
+    record = adapter.parse(path, root)
+    width, height = thumbs.probe_size(path)
+    prompt = str(record.get("prompt") or "")
+    nsfw_flag = 1 if nsfw_mod.judge(prompt) else 0
+    row = {
+        "source_id": source_id,
+        "rel_path": rel_path,
+        "mtime_ns": int(record["mtime_ns"]),
+        "size": int(record["size"]),
+        "width": width,
+        "height": height,
+        "ext": path.suffix.lower().lstrip("."),
+        "prompt": prompt,
+        "model": record.get("model"),
+        "steps": record.get("steps"),
+        "scale": record.get("scale"),
+        "seed": record.get("seed"),
+        "sampler": record.get("sampler"),
+        "transport": record.get("transport"),
+        "extra_json": json.dumps(
+            record.get("extra") or {}, ensure_ascii=False, default=str
+        ),
+        "nsfw": nsfw_flag,
+        "nsfw_src": "rule" if nsfw_flag else "none",
+        "created_at": record.get("created_at") or time.time(),
+    }
+    return rel_path, row
+
+
 def scan_source(
     conn,
     source: dict[str, Any],
@@ -63,38 +104,11 @@ def scan_source(
             continue
 
         try:
-            record = adapter.parse(path, root)
+            rel_path, row = _build_row(adapter, path, root, source_id)
         except Exception:  # noqa: BLE001 - 单个坏文件不该中断整次扫描
             result["errors"] += 1
             continue
 
-        width, height = thumbs.probe_size(path)
-        prompt = str(record.get("prompt") or "")
-        nsfw_flag = 1 if nsfw_mod.judge(prompt) else 0
-        nsfw_src = "rule" if nsfw_flag else "none"
-
-        row = {
-            "source_id": source_id,
-            "rel_path": rel_path,
-            "mtime_ns": int(record["mtime_ns"]),
-            "size": int(record["size"]),
-            "width": width,
-            "height": height,
-            "ext": path.suffix.lower().lstrip("."),
-            "prompt": prompt,
-            "model": record.get("model"),
-            "steps": record.get("steps"),
-            "scale": record.get("scale"),
-            "seed": record.get("seed"),
-            "sampler": record.get("sampler"),
-            "transport": record.get("transport"),
-            "extra_json": json.dumps(
-                record.get("extra") or {}, ensure_ascii=False, default=str
-            ),
-            "nsfw": nsfw_flag,
-            "nsfw_src": nsfw_src,
-            "created_at": record.get("created_at") or time.time(),
-        }
         try:
             db.upsert_image(conn, row)
         except Exception:  # noqa: BLE001
@@ -117,6 +131,74 @@ def scan_source(
         result["pruned"] = 0
     result["elapsed"] = round(time.time() - started, 2)
     return result
+
+
+def index_path(
+    conn,
+    source: dict[str, Any],
+    path: str | Path,
+    *,
+    thumb_max_size: int = 320,
+) -> dict[str, Any]:
+    """把单个文件写进索引（生图保存后即时入库用，O(1)）。
+
+    与 :func:`scan_source` 走同一套解析与 NSFW 判定，只是范围缩到一个文件；
+    因此不需要重扫整个目录，也不会改动 ``last_scan``（它表示「整目录扫过一遍」）。
+    文件不在该来源目录下、读不到、或解析失败时返回 ``{"indexed": False, ...}``，
+    调用方按「跳过」处理，不影响生图。
+    """
+    source_id = int(source["id"])
+    root = Path(source["root"])
+    target = Path(path)
+
+    try:
+        rel_path = target.relative_to(root).as_posix()
+    except ValueError:
+        return {"indexed": False, "reason": "not_in_source", "path": str(target)}
+
+    try:
+        st = target.stat()
+    except OSError:
+        return {"indexed": False, "reason": "stat_failed", "path": str(target)}
+
+    row_prev = conn.execute(
+        "SELECT id, mtime_ns, size FROM images WHERE source_id = ? AND rel_path = ?",
+        (source_id, rel_path),
+    ).fetchone()
+    if (
+        row_prev is not None
+        and int(row_prev["mtime_ns"]) == int(st.st_mtime_ns)
+        and int(row_prev["size"]) == int(st.st_size)
+    ):
+        return {
+            "indexed": True,
+            "added": False,
+            "updated": False,
+            "unchanged": True,
+            "rel_path": rel_path,
+            "id": int(row_prev["id"]),
+        }
+
+    adapter = sources.get_adapter(str(source["adapter"]))
+    try:
+        _, row = _build_row(adapter, target, root, source_id)
+    except Exception:  # noqa: BLE001 - 解析失败不抛出，交给调用方记录
+        return {"indexed": False, "reason": "parse_failed", "path": str(target)}
+
+    db.upsert_image(conn, row)
+    saved = conn.execute(
+        "SELECT id FROM images WHERE source_id = ? AND rel_path = ?",
+        (source_id, rel_path),
+    ).fetchone()
+    return {
+        "indexed": True,
+        "added": row_prev is None,
+        "updated": row_prev is not None,
+        "unchanged": False,
+        "rel_path": rel_path,
+        "id": int(saved["id"]) if saved is not None else None,
+        "nsfw": row["nsfw"],
+    }
 
 
 def collect_thumb_keys(

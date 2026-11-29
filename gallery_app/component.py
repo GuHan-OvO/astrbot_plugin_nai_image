@@ -511,6 +511,40 @@ class GalleryComponent:
                 self._conn, source, thumb_max_size=max_size
             )
 
+    def _source_containing(self, items: list[dict[str, Any]], target: Path) -> dict[str, Any] | None:
+        """找出 ``target`` 所在的数据源；不在任何来源目录里时返回 None。"""
+        for source in items:
+            root = str(source.get("root") or "").strip()
+            if not root:
+                continue
+            try:
+                if target.is_relative_to(Path(root)):
+                    return source
+            except (OSError, ValueError):
+                continue
+        return None
+
+    async def index_file(self, path: str | Path) -> dict[str, Any] | None:
+        """把刚保存的单个图片增量入库（生图后立即可在相册看到）。
+
+        只做一次 upsert，不重扫目录；任何异常都由调用方兜住，绝不能影响出图。
+        """
+        if self._conn is None:
+            return None
+        target = Path(path)
+        items = await self._db(dbmod.list_sources, self._conn)
+        source = self._source_containing(items, target)
+        if source is None:
+            return {"indexed": False, "reason": "not_in_source", "path": str(target)}
+        result = await self._db(scanner.index_path, self._conn, source, target)
+        if result.get("indexed") and not result.get("unchanged"):
+            logger.info(
+                f"{LOG_TAG} 增量索引 {result.get('rel_path')} | "
+                f"added={result.get('added')} nsfw={result.get('nsfw')} "
+                f"id={result.get('id')}"
+            )
+        return result
+
     def _prune_cache(self) -> None:
         try:
             limit_mb = int(self.config.get("cache_limit_mb", 512) or 512)

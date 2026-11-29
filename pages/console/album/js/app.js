@@ -269,6 +269,27 @@ boot().catch((error) => {
   $('#boot')?.classList.add('is-done');
 });
 
+/* 切回相册视图时自动重取首页。
+   相册只 boot 一次，之后在生图台生成的图即使已经入库也不会出现在列表里，
+   用户会以为「没被扫到」。这里监听视图面板的可见性变化，从隐藏变为可见时
+   重新取第一页 + 刷新统计；首次 boot 已取过，不会重复。 */
+function watchViewResume() {
+  const panel = document.getElementById('view-album');
+  if (!panel || typeof IntersectionObserver !== 'function') return;
+  let wasVisible = !panel.hidden;
+  const observer = new IntersectionObserver((entries) => {
+    const visible = entries.some((entry) => entry.isIntersecting);
+    if (visible && !wasVisible && booted) {
+      store.loadFirst().catch(() => {});
+      store.refreshStats().catch(() => {});
+    }
+    wasVisible = visible;
+  }, { threshold: 0.01 });
+  observer.observe(panel);
+}
+
+watchViewResume();
+
 // 供调试/验证脚本读取的真实运行时状态
 window.__gallery = {
   get state() {
