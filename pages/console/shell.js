@@ -23,6 +23,7 @@
   const toastEl = document.getElementById("toast");
   const viewButtons = Array.from(document.querySelectorAll("[data-view-button]"));
   const viewPanels = Array.from(document.querySelectorAll("[data-view-panel]"));
+  const railSub = document.getElementById("rail-sub");
   let context = null;
 
   /* ── 基础工具 ─────────────────────────────────────────────────── */
@@ -140,6 +141,8 @@ const VIEW_KEY = "nai.console.view";
     for (const panel of viewPanels) {
       panel.hidden = panel.dataset.viewPanel !== name;
     }
+    /* 相册子导航只在相册视图展开：三个主视图的位置因此不会随切换跳动 */
+    if (railSub) railSub.hidden = name !== "album";
     if (name === "config") loadConfigPage();
   }
 

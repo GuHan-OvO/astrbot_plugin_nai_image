@@ -259,6 +259,132 @@ body {
   content: none;
 }
 
+/* ── 相册子导航 ─────────────────────────────────────────────────────
+ * 相册自带的 aside.sidebar 在 console 模式下被隐藏（zmd-album.css 的
+ * [data-shell="console"] > .sidebar），「收藏 / 敏感内容 / 数据源 / 回收站」
+ * 因此在控制台里没有入口。这一段把它们复刻到左栏，只在相册视图展开。 */
+.rail-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line-dim);
+  min-width: 0;
+}
+
+.rail-sub[hidden] {
+  display: none;
+}
+
+.rail-sub-head {
+  padding: 0 var(--sp-2) var(--sp-2);
+  color: var(--t5);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xxs);
+  letter-spacing: var(--track-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-sub-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  color: var(--t4);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur) var(--ease-out),
+    border-color var(--dur) var(--ease-out),
+    color var(--dur) var(--ease-out);
+}
+
+.rail-sub-item:hover {
+  background: var(--hover-bg);
+  color: var(--t1);
+}
+
+/* 「敏感内容」入口在隐藏敏感模式下由脚本置 hidden */
+.rail-sub-item[hidden] {
+  display: none;
+}
+
+/* 选中态：路由项用 aria-current，快捷筛选项用 .is-on（与相册侧栏一致） */
+.rail-sub-item[aria-current="page"],
+.rail-sub-item.is-on {
+  background: var(--selected-bg);
+  border-color: var(--line-dim);
+  color: var(--t1);
+}
+
+.rail-sub-item[aria-current="page"]::before,
+.rail-sub-item.is-on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: 14px;
+  background: var(--accent-solid);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.rail-sub-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.rail-sub-item .ico-slot {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  color: var(--t5);
+}
+
+.rail-sub-item .ico-slot svg {
+  width: 14px;
+  height: 14px;
+}
+
+.rail-sub-item[aria-current="page"] .ico-slot,
+.rail-sub-item.is-on .ico-slot {
+  color: var(--accent-ink);
+}
+
+.rail-sub-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-sub-count {
+  flex: 0 0 auto;
+  min-width: 22px;
+  padding: 0 5px;
+  border-radius: var(--r-sm);
+  background: var(--surface-3);
+  color: var(--t4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xxs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .rail-foot {
   margin-top: auto;
   padding: var(--sp-3) var(--sp-4) var(--sp-4);
@@ -485,6 +611,38 @@ body {
   #rail-status-text {
     display: none;
   }
+
+  /* 图标栏：相册子导航只留图标（文字放不下） */
+  .rail-sub {
+    margin-top: var(--sp-2);
+    padding-top: var(--sp-2);
+  }
+
+  .rail-sub-head {
+    display: none;
+  }
+
+  .rail-sub-item {
+    justify-content: center;
+    height: 34px;
+    padding: 0;
+  }
+
+  .rail-sub-label,
+  .rail-sub-count {
+    display: none;
+  }
+
+  .rail-sub-item .ico-slot {
+    width: 16px;
+    height: 16px;
+    flex-basis: 16px;
+  }
+
+  .rail-sub-item .ico-slot svg {
+    width: 16px;
+    height: 16px;
+  }
 }
 
 /* < 768：左栏转底部抽屉式导航（横排图标 + 文字） */
@@ -578,6 +736,12 @@ body {
   }
 
   .rail-item.is-active::after {
+    display: none;
+  }
+
+  /* 底部横排导航只有 4 格，塞不下 5 个二级项：相册视图仍可用工具栏 chips
+     筛「收藏 / 敏感」，数据源与回收站留给 ≥768 的宽度。 */
+  .rail-sub {
     display: none;
   }
 

@@ -181,7 +181,12 @@ export function initShell() {
 
   // 导航
   delegate(document, 'click', '[data-route]', (event, el) => {
-    if (el.dataset.route === state.route) return;
+    if (el.dataset.route === state.route) {
+      // 已经在目标路由：点「全部资产」顺手清筛选。否则从「收藏」点回来会一直卡在
+      // 仅收藏（老相册侧栏就是这个行为，控制台左栏也复刻了这条导航，必须能退出）。
+      if (state.route === 'library' && store.hasFilters()) store.resetFilters();
+      return;
+    }
     navigate(el.dataset.route);
   });
 
@@ -894,10 +899,11 @@ export function renderChrome() {
   app.dataset.selectmode = state.selectMode ? 'on' : 'off';
   app.dataset.scanning = state.scan?.running ? '1' : '0';
 
-  // 侧栏计数
+  // 侧栏计数（控制台左栏的相册子导航用 [data-count] 复用同一批数字）
   const setText = (id, value) => {
     const el = document.getElementById(id);
     if (el) el.textContent = value;
+    for (const sub of $$(`#rail-sub [data-count="${id}"]`)) sub.textContent = value;
   };
   setText('nav-count-all', fmtCount(state.allTotal));
   setText('nav-count-fav', fmtCount(stats.favorite ?? 0));
@@ -921,10 +927,18 @@ export function renderChrome() {
     if (el.dataset.route === state.route) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
   });
-  const favNav = $('[data-quick="favorite"]');
-  if (favNav) favNav.classList.toggle('is-on', state.filters.favorite && state.route === 'library');
-  const nsfwNav = $('[data-quick="nsfw"]');
-  if (nsfwNav) nsfwNav.classList.toggle('is-on', state.filters.nsfw !== 'hide');
+  // 选中态：控制台左栏也有一份同样的快捷筛选按钮，两处都要跟着状态走
+  for (const favNav of $$('[data-quick="favorite"]')) {
+    favNav.classList.toggle('is-on', state.filters.favorite && state.route === 'library');
+  }
+  for (const nsfwNav of $$('[data-quick="nsfw"]')) {
+    nsfwNav.classList.toggle('is-on', state.filters.nsfw !== 'hide');
+  }
+  // 左栏的「敏感内容」入口只在右栏 VISIBILITY = 全部显示 / 仅敏感 时出现；
+  // 隐藏敏感模式下没必要留一条通往敏感内容的入口（要开回来用右栏那三个按钮）。
+  for (const nsfwNav of $$('#rail-sub [data-quick="nsfw"]')) {
+    nsfwNav.hidden = state.filters.nsfw === 'hide';
+  }
 
   const density = DENSITIES.find((d) => d.key === state.density) || DENSITIES[1];
   setText('density-label', density.label);

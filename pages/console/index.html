@@ -69,6 +69,41 @@
           </span>
           <span class="rail-label">配置</span>
         </button>
+
+        <!-- 相册子导航：相册自带的 aside.sidebar 在 console 模式下被
+             `[data-shell="console"] > .sidebar { display:none }` 隐藏，
+             导致「收藏 / 敏感内容 / 数据源 / 回收站」在控制台里没有任何入口。
+             这里在左栏复刻一份，按钮沿用相册已有的 [data-route] / [data-quick]
+             文档级委托，计数由 album/js/shell.js 的 renderChrome 写进 [data-count]。
+             只在相册视图展开，避免三个主视图的位置随切换跳动。 -->
+        <div class="rail-sub" id="rail-sub" role="group" aria-label="相册导航" hidden>
+          <div class="rail-sub-head">相册 / ALBUM</div>
+          <button class="rail-sub-item" type="button" data-route="library">
+            <span class="ico-slot" data-icon="grid" aria-hidden="true"></span>
+            <span class="rail-sub-label">全部资产</span>
+            <span class="rail-sub-count" data-count="nav-count-all">—</span>
+          </button>
+          <button class="rail-sub-item" type="button" data-quick="favorite">
+            <span class="ico-slot" data-icon="star" aria-hidden="true"></span>
+            <span class="rail-sub-label">收藏</span>
+            <span class="rail-sub-count" data-count="nav-count-fav">—</span>
+          </button>
+          <button class="rail-sub-item" type="button" data-quick="nsfw">
+            <span class="ico-slot" data-icon="eye-off" aria-hidden="true"></span>
+            <span class="rail-sub-label">敏感内容</span>
+            <span class="rail-sub-count" data-count="nav-count-nsfw">—</span>
+          </button>
+          <button class="rail-sub-item" type="button" data-route="sources">
+            <span class="ico-slot" data-icon="layers" aria-hidden="true"></span>
+            <span class="rail-sub-label">数据源</span>
+            <span class="rail-sub-count" data-count="nav-count-src">—</span>
+          </button>
+          <button class="rail-sub-item" type="button" data-route="trash">
+            <span class="ico-slot" data-icon="trash" aria-hidden="true"></span>
+            <span class="rail-sub-label">回收站</span>
+            <span class="rail-sub-count" data-count="nav-count-trash">—</span>
+          </button>
+        </div>
       </nav>
 
       <div class="rail-foot">
