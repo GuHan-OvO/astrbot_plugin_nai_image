@@ -2853,7 +2853,9 @@
 
     slotState.slots.forEach((slot) => {
       const row = document.createElement("div");
-      row.className = "slot-row";
+      const active = slotState.enabled && String(slot.id) === slotState.activeId;
+      // 当前全局生效的画风：整行黄色高亮（左列黄条 + 淡黄底），比只给按钮加条更醒目
+      row.className = "slot-row" + (active ? " is-active" : "");
 
       const name = document.createElement("input");
       name.className = "input acrylic-input";
@@ -2902,7 +2904,6 @@
 
       const apply = document.createElement("button");
       apply.type = "button";
-      const active = slotState.enabled && String(slot.id) === slotState.activeId;
       apply.className = "btn btn-primary btn-slot-apply" + (active ? " is-active" : "");
       apply.textContent = active ? "全局生效" : "全局启用";
       apply.setAttribute("aria-pressed", String(active));

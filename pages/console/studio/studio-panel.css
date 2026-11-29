@@ -816,18 +816,31 @@
   grid-template-columns: minmax(0, 1.2fr) 96px minmax(0, 1.6fr) 104px;
   gap: 5px;
   align-items: center;
+  /* 选中态（当前全局生效的画风）整行高亮：左侧黄条 + 淡黄底 */
+  padding: 2px 3px;
+  border-radius: 2px;
 }
 
+#view-studio .slot-row.is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent-solid);
+}
+
+/* 三个输入框原本被 .acrylic-input 的 min-height:var(--ctrl-h)=36px 撑高，
+   而「全局生效」是 28px、「删除」是 36px —— 同一行三个高度（实测 34/28/36）。
+   这里统一到 --ctrl-h-sm，行内的控件才真正对齐。 */
 #view-studio .slot-row input,
 #view-studio .slot-row select {
   width: 100%;
-  height: 28px;
+  height: var(--ctrl-h-sm, 28px);
+  min-height: var(--ctrl-h-sm, 28px);
   padding: 0 6px;
   background: var(--input);
   border: 1px solid var(--line);
   border-radius: 2px;
   color: var(--t1);
   font-size: var(--fs-xs);
+  line-height: calc(var(--ctrl-h-sm, 28px) - 2px);
   outline: none;
 }
 
@@ -845,6 +858,8 @@
 #view-studio .slot-row-actions > .btn {
   flex: 0 0 auto;
   white-space: nowrap;
+  /* 与同行的输入框同高（.btn 默认 --ctrl-h=36px，会比输入框高 8px） */
+  height: var(--ctrl-h-sm, 28px);
 }
 
 #view-studio .slot-row-actions > .btn-slot-apply {

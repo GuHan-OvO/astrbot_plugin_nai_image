@@ -281,29 +281,48 @@
   padding-top: var(--block-gap);
 }
 
-#view-studio .config-section {
-  grid-area: config;
+/* ── 4. 主网格：左（提示词/画风槽位/启动）· 中（调用格式/采样/用量）· 右（监视器） ──
+ * 右列最宽：它是产出物（图），图片按 auto-fit 撑满整列；左列次宽放提示词与画师串表。 */
+
+#view-studio .app-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr) minmax(0, 1.42fr);
+  grid-template-areas: "left mid right";
+  gap: var(--block-gap);
+  align-items: start;
+  padding-top: var(--block-gap);
+}
+
+#view-studio .app-main > .col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--block-gap);
   min-width: 0;
 }
 
+#view-studio .app-main > .col-left {
+  grid-area: left;
+}
+
+#view-studio .app-main > .col-mid {
+  grid-area: mid;
+}
+
+#view-studio .app-main > .col-right {
+  grid-area: right;
+}
+
 #view-studio .result-section {
-  grid-area: result;
   min-width: 0;
   position: sticky;
   top: calc(var(--topbar) + var(--sp-4));
 }
 
-#view-studio .style-section {
-  grid-area: style;
-  min-width: 0;
-}
-
+#view-studio .style-section,
 #view-studio .usage-section {
-  grid-area: usage;
   min-width: 0;
 }
 
-#view-studio .config-section,
 #view-studio .style-section,
 #view-studio .usage-section {
   display: flex;
@@ -1128,17 +1147,24 @@
 
 /* ── 12. 响应式 ────────────────────────────────────────────────────── */
 
+/* 中列放不下时（<1440）收成两列：左列（提示词 · 画风槽位 · 启动）在左，中列（配置 · 用量）堆到它下面，
+ * 右列（监视器）独占右栏并保持吸顶。 */
 @media (max-width: 1440px) {
   #view-studio .app-main {
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
     grid-template-areas:
-      "config result"
-      "style result"
-      "usage result";
+      "left right"
+      "mid  right";
   }
 
   #view-studio .result-section {
     position: sticky;
+  }
+
+  /* 两列时左列不再是「整屏长的配置列」，吸底的启动条会盖住画风槽位表的下半截，
+     所以这档开始改回普通流式定位（页面滚到底就能看到它）。 */
+  #view-studio .action-bar-container {
+    position: static;
   }
 }
 
@@ -1146,10 +1172,9 @@
   #view-studio .app-main {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
-      "result"
-      "config"
-      "style"
-      "usage";
+      "right"
+      "left"
+      "mid";
   }
 
   #view-studio .result-section {
