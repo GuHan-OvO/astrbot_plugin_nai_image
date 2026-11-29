@@ -151,6 +151,23 @@
   transform: translate3d(0, -1px, 0);
 }
 
+/* 入场动画只播一次：动画结束后由 library.js 打上 data-anim-done。
+   视图从 display:none 变可见时 CSS 动画会从头重播，96 张卡同时重放会把主线程
+   占住 200ms 左右（切回相册「卡一下」的主因之一），标记之后不再重放。 */
+.media-card[data-anim-done] {
+  animation: none;
+}
+
+/* 视口外的卡片直接跳过样式计算与布局（实测切换时长任务 319→121ms、
+   最大掉帧 286→78ms）。占位尺寸必须用每张卡的真实尺寸，否则容器高度会变、
+   滚动条长度跟着失真——所以由 library.js 按每张卡的宽高比写入 --ci；
+   瀑布流不启用：它靠 offsetHeight 手算位置，占位尺寸会让高度测量失真。 */
+.view-grid .media-card,
+.view-timeline .media-card {
+  content-visibility: auto;
+  contain-intrinsic-size: var(--ci, 196px 283px);
+}
+
 .media-card:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

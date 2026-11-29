@@ -26,6 +26,14 @@ export function initLibrary() {
   progressEl = $('#scroll-progress');
   unbindScroll = bindScrollFx(scrollEl, { progressEl });
 
+  // 内容区宽度变化（窗口缩放 / 侧栏折叠 / 检查器开关）后重算占位尺寸。
+  // 必须观察 #content 本身：它在相册隐藏时宽度为 0，切回相册那一刻才会变成真实宽度，
+  // 只观察外层滚动容器拿不到这次 0→宽 的变化（占位尺寸会停留在旧宽度上）。
+  if (typeof ResizeObserver === 'function' && content) {
+    new ResizeObserver(() => scheduleIntrinsicResync()).observe(content);
+  }
+  window.addEventListener('resize', scheduleIntrinsicResync);
+
   // 卡片：点击 / 键盘 / 内部按钮
   delegate(content, 'click', '.media-card', (event, card) => {
     const actBtn = event.target.closest('[data-act]');
@@ -157,6 +165,7 @@ export function renderLibrary() {
 
   if (state.view === 'masonry') layoutMasonry();
 
+  syncCardIntrinsicSize();
   observeCards();
   reveal($$('.media-card', content));
   appendSentinel();
@@ -313,6 +322,51 @@ function cardMarkup(item, index = 0) {
       </div>
     </article>`;
 }
+
+/* ── 视口外跳渲染的占位尺寸 & 入场动画只播一次 ─────────────────── */
+
+/** 给 grid / 时间线的卡片写入真实占位尺寸（--ci），供 content-visibility 跳过视口外渲染。
+ *  尺寸必须与真实渲染一致，否则容器高度与滚动条长度会变（实测未写真实尺寸时
+ *  时间线 8459→10563）。瀑布流不写：它用 offsetHeight 手算位置，占位尺寸会让测量失真。 */
+let intrinsicRaf = 0;
+export function syncCardIntrinsicSize() {
+  if (state.view === 'masonry' || !content) return;
+  const cards = $$('.media-card', content).filter((card) => !card.hidden);
+  if (!cards.length) return;
+  const first = cards.find((card) => card.getClientRects().length > 0);
+  if (!first) return;
+
+  const width = Math.round(first.getBoundingClientRect().width);
+  if (width < 40) return;
+  const cs = getComputedStyle(first);
+  const borderX = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+  const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+  // 卡片总高 = floor(卡宽 / 宽高比)（实测：194/0.6842→283、194/0.75→258，与真实 offsetHeight 一致）；
+  // contain-intrinsic-size 描述的是**内容盒**，所以再减掉上下边框。
+  for (const card of cards) {
+    const ar = Number(card.dataset.ar) || 0.75;
+    const contentH = Math.floor(width / ar) - borderY;
+    card.style.setProperty('--ci', `${width - borderX}px ${contentH}px`);
+  }
+}
+
+function scheduleIntrinsicResync() {
+  if (intrinsicRaf) return;
+  intrinsicRaf = requestAnimationFrame(() => {
+    intrinsicRaf = 0;
+    syncCardIntrinsicSize();
+  });
+}
+
+/* 入场动画只播一次：结束后打标记，之后隐藏→显示不再重放（见 zmd-media.css）。*/
+document.addEventListener(
+  'animationend',
+  (event) => {
+    const card = event.target instanceof Element ? event.target.closest('.media-card') : null;
+    if (card && event.animationName === 'zmd-layer-in') card.dataset.animDone = '1';
+  },
+  true
+);
 
 /* ── 缩略图按需加载 ───────────────────────────────────────────── */
 
@@ -578,6 +632,8 @@ export function appendCards(items) {
   if (state.view === 'masonry') layoutMasonry();
   observeCards();
   reveal(fresh);
+  // 新追加的卡片也要写占位尺寸（否则 content-visibility 会按默认 196×283 占位）
+  scheduleIntrinsicResync();
   appendSentinel();
   observeMasonry();
   syncSelection();

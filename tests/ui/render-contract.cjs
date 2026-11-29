@@ -140,23 +140,31 @@ function serve() {
   check('纹理：平铺覆盖且不含 grid.webp', tex.repeat === 'repeat' && !tex.img.includes('grid.webp'), tex.repeat);
 
   // 3) 卡片：错峰变量、fill-mode、hover 上浮
+  //    入场动画现在「只播一次」：播完后卡片带 data-anim-done、computed animation 变 none，
+  //    所以错峰延迟与 fill-mode 要从样式表里读声明值，不能读运行时的 computed 值。
   await page.click('[data-view-button="album"]');
   await page.waitForTimeout(1400);
   const card = await page.evaluate(() => {
     const cards = [...document.querySelectorAll('#view-album .media-card')].slice(0, 4);
     if (!cards.length) return null;
-    const rows = cards.map((c) => {
-      const s = getComputedStyle(c);
-      return { i: c.style.getPropertyValue('--i'), delay: s.animationDelay, fill: s.animationFillMode };
-    });
-    return { rows, distinctDelays: new Set(rows.map((r) => r.delay)).size };
+    return {
+      rows: cards.map((c) => ({ i: c.style.getPropertyValue('--i'), done: c.dataset.animDone === '1' })),
+      markedDone: cards.filter((c) => c.dataset.animDone === '1').length,
+    };
   });
+  // 入场动画是 CSS shorthand + var() 时长，CSSOM 读不稳（拆不出长属性、取不到原文），
+  // 直接对样式表源文本断言这三条设计契约。
+  const mediaCss = await page.evaluate(async () => (await fetch('/album/styles/zmd-media.css')).text());
+  const animDecl = /\.media-card\s*\{[^}]*animation:\s*zmd-layer-in[^}]*backwards/s.test(mediaCss);
+  const delayDecl = /animation-delay:\s*calc\(min\(var\(--i[^}]*\)/s.test(mediaCss);
+  const oneShotDecl = /\.media-card\[data-anim-done\]\s*\{\s*animation:\s*none/s.test(mediaCss);
   check(
-    '卡片：--i 已写入且产生错峰延迟（前 4 张至少 2 种延迟）',
-    Boolean(card) && card.rows.every((r) => r.i !== '') && card.distinctDelays >= 2,
-    card ? card.rows.map((r) => `${r.i}:${r.delay}`).join(',') : 'no card'
+    '卡片：--i 已写入且 CSS 用 --i 做错峰延迟',
+    Boolean(card) && card.rows.every((r) => r.i !== '') && delayDecl,
+    card ? `${card.rows.map((r) => r.i).join(',')} | delayDecl=${delayDecl}` : 'no card'
   );
-  check('卡片：入场动画 fill-mode 为 backwards（不霸占 transform）', Boolean(card) && card.rows[0].fill === 'backwards', card && card.rows[0].fill);
+  check('卡片：入场动画 fill-mode 为 backwards（不霸占 transform）', animDecl, `animDecl=${animDecl}`);
+  check('卡片：入场动画只播一次（data-anim-done 后 animation:none）', oneShotDecl, `oneShotDecl=${oneShotDecl} marked=${card ? `${card.markedDone}/${card.rows.length}` : '-'}`);
   // 真实指针 hover（:hover 伪类只能由真实指针触发，dispatchEvent 不生效）
   let hv = 'none';
   const cardLocator = page.locator('#view-album .media-card').first();
@@ -315,3 +323,5 @@ function serve() {
   console.error('测试执行失败:', e && e.stack);
   process.exit(2);
 });
+
+

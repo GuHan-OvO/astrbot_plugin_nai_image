@@ -17,7 +17,7 @@ import {
   openInspectorDrawer,
   hydrateIcons,
 } from './shell.js';
-import { initLibrary, renderLibrary, syncSelection, patchCard, relayout, appendCards } from './pages/library.js';
+import { initLibrary, renderLibrary, syncSelection, patchCard, relayout, appendCards, syncCardIntrinsicSize } from './pages/library.js';
 import { renderSources } from './pages/sources.js';
 import { initViewer, openViewer } from './pages/viewer.js';
 import { initPalette, openPalette, closePalette } from './pages/palette.js';
@@ -272,7 +272,17 @@ boot().catch((error) => {
 /* 切回相册视图时自动重取首页。
    相册只 boot 一次，之后在生图台生成的图即使已经入库也不会出现在列表里，
    用户会以为「没被扫到」。这里监听视图面板的可见性变化，从隐藏变为可见时
-   重新取第一页 + 刷新统计；首次 boot 已取过，不会重复。 */
+   重新取第一页 + 刷新统计；首次 boot 已取过，不会重复。
+   刷新必须让开「切视图那几帧」：同步发起会和 96 张卡的重新布局抢主线程，
+   所以推到 requestIdleCallback（没有则延时 200ms）。 */
+function scheduleIdle(task) {
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(task, { timeout: 800 });
+    return;
+  }
+  setTimeout(task, 200);
+}
+
 function watchViewResume() {
   const panel = document.getElementById('view-album');
   if (!panel || typeof IntersectionObserver !== 'function') return;
@@ -280,8 +290,13 @@ function watchViewResume() {
   const observer = new IntersectionObserver((entries) => {
     const visible = entries.some((entry) => entry.isIntersecting);
     if (visible && !wasVisible && booted) {
-      store.loadFirst().catch(() => {});
-      store.refreshStats().catch(() => {});
+      // 面板刚由隐藏变可见：此时才有真实宽度，重算一次 content-visibility 的占位尺寸
+      // （隐藏期间量到的是 0 或旧宽度，写进去容器高度就对不上）。
+      requestAnimationFrame(() => syncCardIntrinsicSize());
+      scheduleIdle(() => {
+        store.loadFirst().catch(() => {});
+        store.refreshStats().catch(() => {});
+      });
     }
     wasVisible = visible;
   }, { threshold: 0.01 });
