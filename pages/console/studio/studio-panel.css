@@ -484,8 +484,12 @@
 
 #view-studio .result-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  /* auto-fill 会「预留」空列：结果列 456px 时它排 2 列 × 224px，只出 1 张图就只占左半，
+     右边 227px 全空（用户反馈箭头所指的大片空白）。auto-fit 会把空轨道折叠掉，
+     单图撑满整列；多图时与原来完全一致。 */
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--sp-2);
+  align-items: start;
 }
 
 #view-studio .result-item {
