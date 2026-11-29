@@ -166,16 +166,22 @@ async function runRound(browser, port, sampleMs) {
     raf: sRaf1 - sRaf0,
   };
 
-  // 画布是否在「不可见时」仍在重绘（位图哈希）
-  const canvas = await page.evaluate(async () => {
-    const c = document.getElementById('contourCanvas');
-    if (!c) return { missing: true };
-    const sample = () => { try { return c.toDataURL().slice(-96); } catch (e) { return 'err'; } };
-    const a = sample();
-    await new Promise((r) => setTimeout(r, 600));
-    const b = sample();
-    const r = c.getBoundingClientRect();
-    return { changed: a !== b, cssW: Math.round(r.width), cssH: Math.round(r.height) };
+  // 生图台背景已是**静态等高线纹理**（与相册同款 contour.webp），不再有逐帧重绘的 canvas。
+  // 这里改成核对纹理层存在、来源正确，并确认页面上确实没有 contourCanvas 了。
+  const contour = await page.evaluate(() => {
+    const tex = document.querySelector('#view-studio .contour-tex');
+    const canvas = document.getElementById('contourCanvas');
+    if (!tex) return { missing: true, canvas: Boolean(canvas) };
+    const cs = getComputedStyle(tex);
+    const r = tex.getBoundingClientRect();
+    return {
+      canvas: Boolean(canvas),
+      staticTexture: /contour\.webp/.test(cs.backgroundImage),
+      backgroundSize: cs.backgroundSize,
+      opacity: cs.opacity,
+      cssW: Math.round(r.width),
+      cssH: Math.round(r.height),
+    };
   });
 
   // 交互延迟：点卡片 → 查看器可见（5 次取中位）
@@ -197,18 +203,14 @@ async function runRound(browser, port, sampleMs) {
     await page.waitForTimeout(220);
   }
 
-  // 切回生图台：第一帧恢复时间（用于检查「停帧后恢复」是否有可见空档）
+  // 切回生图台：两帧内完成（静态纹理不需要「恢复重绘」）
   const resumeMs = await page.evaluate(async () => {
     const btn = document.querySelector('[data-view-button="studio"]');
-    const c = document.getElementById('contourCanvas');
-    const before = c ? c.toDataURL().slice(-96) : null;
     const start = performance.now();
     btn.click();
-    while (performance.now() - start < 1500) {
-      if (c && c.toDataURL().slice(-96) !== before) return performance.now() - start;
-      await new Promise((r) => requestAnimationFrame(r));
-    }
-    return 1500;
+    await new Promise((r) => requestAnimationFrame(r));
+    await new Promise((r) => requestAnimationFrame(r));
+    return performance.now() - start;
   });
 
   // CPU profile（3s，采样记录最热的自身耗时函数）
@@ -233,7 +235,7 @@ async function runRound(browser, port, sampleMs) {
     .map(([k, v]) => ({ fn: k, pct: +((v / total) * 100).toFixed(1) }));
 
   await ctx.close();
-  return { loadMs, nav, delta, steady, canvas, openMs: stat(openMs), resumeMs: +resumeMs.toFixed(1), net, top };
+  return { loadMs, nav, delta, steady, contour, openMs: stat(openMs), resumeMs: +resumeMs.toFixed(1), net, top };
 }
 
 (async () => {
@@ -249,7 +251,7 @@ async function runRound(browser, port, sampleMs) {
     const r = await runRound(browser, port, sampleMs);
     roundsOut.push(r);
     console.log(`--- round ${i + 1} ---`);
-    console.log(JSON.stringify({ loadMs: r.loadMs, nav: r.nav, delta: r.delta, steady: r.steady, canvas: r.canvas, open: r.openMs, resumeMs: r.resumeMs, net: r.net, top: r.top }));
+    console.log(JSON.stringify({ loadMs: r.loadMs, nav: r.nav, delta: r.delta, steady: r.steady, contour: r.contour, open: r.openMs, resumeMs: r.resumeMs, net: r.net, top: r.top }));
   }
   await browser.close();
   server.close();
@@ -275,7 +277,7 @@ async function runRound(browser, port, sampleMs) {
     resumeMs: stat(roundsOut.map((r) => r.resumeMs)),
     netCount: stat(roundsOut.map((r) => r.net.count)),
     netBytes: stat(roundsOut.map((r) => r.net.bytes)),
-    canvasStillAnimatingWhenHidden: roundsOut.map((r) => r.canvas.changed),
+    studioContour: roundsOut.map((r) => r.contour),
   };
   console.log('\n=== AGGREGATE (median/min/max over rounds) ===');
   console.log(JSON.stringify(agg, null, 2));

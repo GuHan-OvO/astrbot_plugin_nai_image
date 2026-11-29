@@ -18,16 +18,29 @@
   scrollbar-gutter: stable;
 }
 
-/* ── 1. 背景层：地形 canvas + 网格 + 光晕 ──────────────────────────── */
+/* ── 1. 背景层：静态等高线纹理（与相册同款）+ 网格 + 光晕 ───────────── */
 
-#view-studio .contour-canvas {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 0;
+/* 原来是 <canvas> 每帧重绘的动态等高线地形；改成与相册一致的一张静态位图
+   （zmd/base.css 给 .app/.console 用的就是这张）。省掉整块 rAF 绘制，
+   视觉上也与相册视图统一。
+   定位：绝对定位在 .studio-app 内（不是 fixed），高度由内容撑开 → 背景随内容滚动；
+   左右用 calc(50% - 50vw) 撑到视口宽，避免被 .studio-app 的 max-width 收窄。 */
+#view-studio .contour-tex {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 50vw);
+  right: calc(50% - 50vw);
+  z-index: -1;
   pointer-events: none;
-  opacity: .34;
+  background-image: url("../album/assets/tex/contour.webp");
+  background-size: var(--tex-contour-size) auto;
+  background-position: 50% 0;
+  background-repeat: repeat;
+  opacity: calc(var(--tex-contour) + .008);
+  filter: var(--tex-filter);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 62%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 62%, transparent 100%);
 }
 
 #view-studio .bg-grid-overlay {
@@ -64,6 +77,10 @@
   z-index: 1;
   display: flex;
   flex-direction: column;
+  /* .view 是 flex 列容器（height 由 inset:0 定死），默认 flex:0 1 auto 会把这一列
+     **压缩到视口高**，内容只是溢出（实测 .studio-app 900px / 内容 2397px）。
+     背景纹理挂在这层里、要覆盖整段内容高度，所以禁止收缩、按内容长高。 */
+  flex: 0 0 auto;
   min-height: 100%;
   max-width: 1680px;
   margin: 0 auto;
@@ -310,6 +327,9 @@
 
 #view-studio .app-main > .col-right {
   grid-area: right;
+  /* 撑满整行：否则右列只有卡片自身高度，sticky 没有可吸附的空间，
+     左/中列滚动时监视器会跟着滚出去。 */
+  align-self: stretch;
 }
 
 #view-studio .result-section {
@@ -1222,7 +1242,7 @@
 
 /* ── 13. 亮色 / 减弱动效 ───────────────────────────────────────────── */
 
-html[data-theme="light"] #view-studio .contour-canvas {
+html[data-theme="light"] #view-studio .contour-tex {
   opacity: .18;
   filter: invert(1);
 }

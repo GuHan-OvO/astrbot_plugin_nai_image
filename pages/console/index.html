@@ -123,12 +123,15 @@
     <main class="stage" id="stage">
       <!-- 生图台：test-panel 三件套，经 srcdoc 注入 -->
       <section class="view" id="view-studio" data-view-panel="studio">
-  <!-- 终末地等高线动态地形 Canvas + 底部工业网格 -->
-  <canvas id="contourCanvas" class="contour-canvas"></canvas>
+  <!-- 视野固定的装饰层：工业网格 + 顶部光晕 -->
   <div class="bg-grid-overlay"></div>
   <div class="bg-halo-accent"></div>
 
   <div id="studio-app" class="studio-app">
+    <!-- 背景层：相册同款静态等高线纹理（contour.webp）。
+         挂在 .studio-app 内、用绝对定位撑满内容高度 —— 这样它**随内容一起滚动**，
+         而不是像 fixed 那样钉在视口上。 -->
+    <div class="contour-tex" aria-hidden="true"></div>
     <!-- 顶部工业战术标题栏 (亚克力毛玻璃 + 大圆角) -->
     <header class="app-header acrylic-panel">
       <div class="header-decor-strip"></div>

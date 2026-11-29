@@ -132,24 +132,24 @@ async function collectStyles(page) {
     // 在相册视图下比画布等于比较「两个都看不见的东西」。
     await page.click('[data-view-button="studio"]');
     await page.waitForTimeout(1200);
-    const canvasFilled = await page.evaluate(() => {
-      const c = document.getElementById('contourCanvas');
-      if (!c) return -1;
-      try {
-        const g = c.getContext('2d');
-        let ink = 0;
-        let total = 0;
-        // 全画布取 5×3 个 160×160 补丁统计有笔画的像素数（避开单点落空的偶然）
-        for (let gy = 0; gy < 3; gy++) {
-          for (let gx = 0; gx < 5; gx++) {
-            const x = Math.floor((c.width / 5) * gx);
-            const y = Math.floor((c.height / 3) * gy);
-            const d = g.getImageData(x, y, Math.min(160, c.width - x), Math.min(160, c.height - y)).data;
-            for (let i = 3; i < d.length; i += 4) { total++; if (d[i] > 0) ink++; }
-          }
-        }
-        return { ink, total, ratio: +(ink / total).toFixed(4), w: c.width, h: c.height };
-      } catch (e) { return -2; }
+    // 生图台背景已从「canvas 逐帧重绘的等高线地形」改为**静态等高线纹理**
+    // （与相册同款 contour.webp）。这里改为核对纹理层契约：两侧都存在、同一张图、
+    // 同样的铺贴尺寸与不透明度，并且页面上不再有 contourCanvas。
+    const contourLayer = await page.evaluate(() => {
+      const tex = document.querySelector('#view-studio .contour-tex');
+      const canvas = document.getElementById('contourCanvas');
+      if (!tex) return { missing: true, canvas: Boolean(canvas) };
+      const cs = getComputedStyle(tex);
+      const r = tex.getBoundingClientRect();
+      return {
+        canvas: Boolean(canvas),
+        texture: /contour\.webp/.test(cs.backgroundImage),
+        size: cs.backgroundSize,
+        repeat: cs.backgroundRepeat,
+        opacity: cs.opacity,
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+      };
     });
     // 冻结 CSS 动画到同一相位，避免 scanline/骨架微光相位差干扰像素比较
     await page.evaluate(() => { document.getAnimations().forEach((a) => { a.pause(); a.currentTime = 900; }); });
@@ -158,20 +158,22 @@ async function collectStyles(page) {
     // 抗锯齿会在两次运行之间差 1~2 个像素（A/A 对照可复现），与被测代码无关。
     shots[variant] = await page.screenshot({ clip: { x: 240, y: 0, width: 1200, height: 900 } });
     styles[variant] = await collectStyles(page);
-    styles[variant].__canvasInk = canvasFilled;
+    styles[variant].__contour = contourLayer;
     fs.writeFileSync(path.join(OUT, `${variant}-studio.png`), shots[variant]);
     await ctx.close();
   }
-  const inkA = styles.legacy.__canvasInk;
-  const inkB = styles.current.__canvasInk;
-  const inkClose = inkA && inkB && typeof inkA === 'object' && typeof inkB === 'object'
-    ? Math.abs(inkA.ratio - inkB.ratio) <= 0.02 && inkA.ink > 100 && inkB.ink > 100
-    : false;
+  const texA = styles.legacy.__contour;
+  const texB = styles.current.__contour;
+  const texSame = Boolean(texA && texB && !texA.missing && !texB.missing)
+    && !texA.canvas && !texB.canvas
+    && texA.texture && texB.texture
+    && texA.size === texB.size && texA.repeat === texB.repeat && texA.opacity === texB.opacity
+    && texA.w > 0 && texA.h > 0;
   check('V1 画布/整页像素等价（OPT-001，固定随机源与动画时间）',
     Buffer.compare(shots.legacy, shots.current) === 0,
     `${shots.legacy.length} B vs ${shots.current.length} B`);
-  check('V1b 两侧等高线覆盖度一致（笔画像素占比差 ≤2%，非空白）', inkClose,
-    `legacy ${JSON.stringify(inkA)} / current ${JSON.stringify(inkB)}`);
+  check('V1b 背景为静态等高线纹理且两侧契约一致（无 canvas 重绘）', texSame,
+    `legacy ${JSON.stringify(texA)} / current ${JSON.stringify(texB)}`);
 
   const styleDiff = [];
   for (const sel of Object.keys(styles.legacy)) {
