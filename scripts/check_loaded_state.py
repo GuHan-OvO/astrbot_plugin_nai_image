@@ -9,7 +9,10 @@
 
     # 附加一次真实接口断言（需要能自签 JWT 的实例）
     python scripts/check_loaded_state.py --plugin-dir ... \
-        --base-url http://127.0.0.1:65535 --jwt-secret-file "<实例>/core/data/cmd_config.json"
+        --base-url http://127.0.0.1:<port> --jwt-secret-file "<实例>/core/data/cmd_config.json"
+
+关于密钥：`--jwt-secret-file` 指向宿主的 `cmd_config.json`，脚本只从中读出
+`dashboard.jwt_secret` 用于**本地自签**一次临时 token（断言接口字段），既不打印也不落盘。
 
 退出码：0 全部新鲜；1 有陈旧或不一致。
 """

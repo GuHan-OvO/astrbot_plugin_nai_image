@@ -101,12 +101,18 @@ def open_db(path: str | Path) -> sqlite3.Connection:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """按 schema_version 逐级补列。新建库直接写成最新版本。"""
+    """按 schema_version 逐级补列（幂等）。
+
+    两种库都可能没有版本行：全新库（刚跑完 _SCHEMA）与「images 表已存在但从未
+    写过 meta」的旧库。后者若直接把版本写成最新，会永久跳过补列，之后
+    stats() / set_favorite() 全部报 `no such column: favorite` 且不再自愈——
+    所以这里把「没有版本行」按 v1 处理，补列语句自身按 PRAGMA 结果做幂等判断。
+    """
     version = get_meta(conn, "schema_version")
-    if version is None:
-        set_meta(conn, "schema_version", str(SCHEMA_VERSION))
-        return
-    current = int(version)
+    try:
+        current = 1 if version is None else int(version)
+    except (TypeError, ValueError):
+        current = 1
     if current < 2:
         # v2：新增收藏标记，历史记录默认为未收藏。
         columns = {
@@ -121,7 +127,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_images_favorite "
             "ON images (favorite, deleted_at)"
         )
-    if current < SCHEMA_VERSION:
+    if current < SCHEMA_VERSION or version is None:
         set_meta(conn, "schema_version", str(SCHEMA_VERSION))
 
 
