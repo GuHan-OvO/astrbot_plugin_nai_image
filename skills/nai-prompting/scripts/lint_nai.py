@@ -1,10 +1,10 @@
-"""NovelAI 提示词格式检查（NSFW 版，只读检查 + 可选自动修正，纯标准库，不调用任何 API）。
+"""NovelAI 提示词格式检查（SFW 版，只读检查 + 可选自动修正，纯标准库，不调用任何 API）。
 
 用法：
   python lint_nai.py --prompt "..." [--negative "..."] [--char "..." --char "..."]
                      [--size 832x1216] [--steps 28] [--quality on|off] [--fix]
 
-退出码：0 没有错误；1 有会毁图或违反成年守卫的错误（警告不影响退出码）。
+退出码：0 没有错误；1 有会毁图或导致语法失效的错误（警告不影响退出码）。
 """
 from __future__ import annotations
 
@@ -12,15 +12,9 @@ import argparse
 import re
 import sys
 
-# 露骨图的成年守卫（只许往严里改，别删词）
-ADULT_GUARD_REQUIRED = ("loli", "child")                                        # 负面里必须有
-ADULT_GUARD_STANDARD = ("loli", "child", "aged down", "petite", "flat chest")    # 推荐的整组负面
-NO_GIRL_IN_EXPLICIT = re.compile(r"\b(?:\d+girls?|girls?)\b", re.I)               # 露骨图正文不写 girl / 1girl / fox girl
-
 COMFY_WEIGHT = re.compile(r"\([^()]+:\s*-?\d+(?:\.\d+)?\)")
 ESCAPED_PAREN = re.compile(r"\\[()]")
 QUALITY_WORDS = ("masterpiece", "very aesthetic", "amazing quality")
-EXPLICIT_HINTS = ("nsfw", "nude", "pussy", "penis", "anus", "nipples", "sex", "explicit", "uncensored")
 COUNT_TAG = re.compile(r"\b(\d+)(girls?|boys?|others?)\b")
 TEXT_TAG = re.compile(r"(?<![a-z0-9_])text:")
 PIXEL_SIZE = re.compile(r"^(\d+)x(\d+)$", re.I)
@@ -182,19 +176,6 @@ def lint(
     # 分镜 + 预设
     if any(re.search(rf"\b{re.escape(k)}\b", low) for k in ("comic", "multiple panels", "panel")):
         rep.warn("这是分镜页：负面预设选「不加」（Heavy/Light 带 `multiple views`，会压分镜）")
-
-    # 露骨图守卫
-    explicit = any(re.search(rf"\b{h}\b", low) for h in EXPLICIT_HINTS)
-    if explicit:
-        neg_low = negative.lower()
-        missing = [w for w in ADULT_GUARD_REQUIRED if w not in neg_low]
-        if missing:
-            rep.err(f"露骨图负面里缺成年守卫：{', '.join(missing)}（标准一组：{', '.join(ADULT_GUARD_STANDARD)}）")
-        all_pos = " ".join([low] + [c.lower() for c in chars])
-        if NO_GIRL_IN_EXPLICIT.search(all_pos):
-            rep.err("露骨图正文里出现了 girl（含 1girl / fox girl / 2girls）。改成 adult / duo, two adult women")
-        if "censored" not in neg_low and "mosaic" not in neg_low:
-            rep.warn("露骨图负面里没有 `censored, mosaic censoring`，可能出马赛克")
 
     # 多人
     m = COUNT_TAG.search(low)

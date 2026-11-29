@@ -701,6 +701,15 @@
             "enable_proxy": true
         }
     },
+    "proxy_token": {
+        "type": "string",
+        "default": "",
+        "description": "本地代理访问令牌（可选）",
+        "hint": "留空 = 不校验（本机任意进程都能用你的额度生图）。多用户主机或装了不可信软件时建议设一个随机串；设置后调用方需带 Authorization: Bearer <令牌>，修改后需要重载插件。",
+        "condition": {
+            "enable_proxy": true
+        }
+    },
     "bypass_system_proxy": {
         "type": "bool",
         "default": true,

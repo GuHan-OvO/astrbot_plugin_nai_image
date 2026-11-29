@@ -5,20 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="dark light" />
   <title>NAI 控制台</title>
-  <!-- 左栏与配置表单沿用相册页的 token 体系（深色为主，跟随宿主 isDark） -->
-  <link rel="stylesheet" href="./album/styles/tokens.css?v=20261129031722" />
-  <link rel="stylesheet" href="./studio/app.scoped.css?v=20261129031722" />
-  <link rel="stylesheet" href="./studio/zmd-studio.css?v=20261129033000" />
-  <link rel="stylesheet" href="./console-fix.css?v=20261129040000" />
-  <link rel="stylesheet" href="./album/styles/base.css?v=20261129031722" />
-  <link rel="stylesheet" href="./album/styles/layout.css?v=20261129031722" />
-  <link rel="stylesheet" href="./album/styles/components.css?v=20261129031722" />
-  <link rel="stylesheet" href="./album/styles/media.css?v=20261129031722" />
-  <link rel="stylesheet" href="./album/styles/overlays.css?v=20261129031722" />
-  <link rel="stylesheet" href="./album/styles/pages.css?v=20261129031722" />
-  <link rel="stylesheet" href="./album/styles/motion.css?v=20261129031722" />
-  <link rel="stylesheet" href="./album/styles/endfield.css?v=20261129031722" />
-  <link rel="stylesheet" href="./shell.css?v=20261129031722" />
+  <link rel="icon" href="./assets/icon/favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" href="./assets/icon/nai-mark-180.png" />
+  <!-- ═══ ZMD 设计系统（终末地工业语言）· 单一令牌真源 ═══
+       层序：令牌 → 基础 → HUD 图形 → 组件 → 布局 → 动效
+       业务层只消费变量与原子类，不再各自定义颜色/时长。 -->
+  <link rel="stylesheet" href="./zmd/tokens.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./zmd/base.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./zmd/hud.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./zmd/components.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./zmd/layout.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./zmd/motion.css?v=zmd20261129" />
+
+  <!-- 相册业务层：作用域收在 .app 内（独立页与 console 共用同一份） -->
+  <link rel="stylesheet" href="./album/styles/zmd-album.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./album/styles/zmd-media.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./album/styles/zmd-pages.css?v=zmd20261129" />
+
+  <!-- 外壳与视图业务层 -->
+  <link rel="stylesheet" href="./shell.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./studio/studio.css?v=zmd20261129" />
+  <link rel="stylesheet" href="./studio/studio-panel.css?v=zmd20261129" />
 </head>
 <body>
   <div class="console" id="console" data-view="studio">
@@ -65,6 +72,12 @@
       </nav>
 
       <div class="rail-foot">
+        <!-- 主题切换：原先只存在于 #view-album 里那个 display:none 的 aside.sidebar 中，
+             控制台里根本点不到。这里给左栏加一个常驻入口，与独立相册页共用同一套 setTheme。 -->
+        <button class="btn is-sm rail-theme-btn" type="button" id="rail-theme" data-tip="明暗主题">
+          <span class="ico-slot" data-icon="auto"></span>
+          <span class="label" data-theme-label>跟随宿主</span>
+        </button>
         <div class="rail-status" id="rail-status" data-state="booting">
           <i class="dot" aria-hidden="true"></i>
           <span id="rail-status-text">连接中</span>
@@ -80,7 +93,7 @@
   <div class="bg-grid-overlay"></div>
   <div class="bg-halo-accent"></div>
 
-  <div id="app" class="app">
+  <div id="studio-app" class="studio-app">
     <!-- 顶部工业战术标题栏 (亚克力毛玻璃 + 大圆角) -->
     <header class="app-header acrylic-panel">
       <div class="header-decor-strip"></div>
@@ -903,7 +916,7 @@
   <div class="corner is-br" aria-hidden="true"></div>
 
   <!-- ===================== 应用骨架 ===================== -->
-  <div class="app" id="app"
+  <div class="app" id="app" data-shell="console"
        data-nsfw="hide"
        data-sidebar="expanded"
        data-inspector="open"

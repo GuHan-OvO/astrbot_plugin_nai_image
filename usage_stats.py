@@ -134,24 +134,32 @@ class UsageStatsStore:
     # ---------- 持久化 ----------
 
     def load(self) -> dict[str, Any]:
-        """从磁盘载入；文件缺失或损坏时返回空数据（损坏文件改名备份）。"""
+        """从磁盘载入；文件缺失或损坏时返回空数据（损坏文件改名备份）。
+
+        注意 ``_loaded`` 的时序：只有「确实读成功」或「确实没有文件/已备份损坏文件」
+        才置 True。临时性 OSError（文件被占用、权限不足）必须保持 False，
+        否则随后一次 ``save()`` 会拿空数据把真实历史统计覆盖掉。
+        """
 
         if self._loaded:
             return self._data
-        self._loaded = True
         try:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
+            self._loaded = True
             return self._data
         except OSError:
+            # 保持未加载：下次再试；期间的 save() 会被下面的守卫挡掉
             return self._data
         try:
             parsed = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
             self._backup_corrupted()
+            self._loaded = True
             return self._data
         if not isinstance(parsed, dict) or not isinstance(parsed.get("days"), dict):
             self._backup_corrupted()
+            self._loaded = True
             return self._data
         upstream_state = _new_upstream_state()
         raw_upstream = parsed.get("upstream")
@@ -178,6 +186,7 @@ class UsageStatsStore:
             },
             "upstream": upstream_state,
         }
+        self._loaded = True
         return self._data
 
     def _backup_corrupted(self) -> None:
@@ -187,8 +196,13 @@ class UsageStatsStore:
             pass
 
     def save(self) -> None:
-        """原子写入磁盘（临时文件 + 替换），并裁剪超期数据。"""
+        """原子写入磁盘（临时文件 + 替换），并裁剪超期数据。
 
+        未被成功载入时直接放弃写入：宁可不记这一次，也不能用空数据覆盖真实历史。
+        """
+
+        if not self._loaded:
+            return
         self.prune()
         self._data["version"] = STATS_VERSION
         self._data["updated_at"] = time.time()

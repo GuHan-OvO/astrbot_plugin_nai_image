@@ -13,6 +13,9 @@ let progressEl = null;
 let sentinel = null;
 let thumbObserver = null;
 let loadObserver = null;
+// 视口外标记：只用于让「不可见卡片的骨架微光」暂停重绘（见 zmd-media.css），
+// 不改变任何可见状态；卡片进入 600px 预取带即恢复原动画。
+let visObserver = null;
 let imgIndex = new Map(); // id -> { img, card, frame }
 let pendingBatch = new Set();
 let unbindScroll = null;
@@ -73,22 +76,26 @@ export function initLibrary() {
       },
       { root: scrollEl, rootMargin: '600px 0px' }
     );
+
+    visObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const off = !entry.isIntersecting;
+          if (entry.target.classList.contains('is-offscreen') !== off) {
+            entry.target.classList.toggle('is-offscreen', off);
+          }
+        }
+      },
+      { root: scrollEl, rootMargin: '600px 0px' }
+    );
   }
 }
 
 function handleCardClick(card) {
   const id = Number(card.dataset.id);
   if (!Number.isFinite(id)) return;
-  // 仅敏感模式：第一次点击只解该张的遮罩，避免误把敏感图直接铺满屏幕
-  if (
-    state.filters.nsfw === 'only' &&
-    card.dataset.nsfw === 'true' &&
-    card.dataset.revealed !== '1'
-  ) {
-    card.dataset.revealed = '1';
-    queueThumbs([id]);
-    return;
-  }
+  // 不再有「首点只解锁」分支：仅敏感模式下遮罩本来就是透明的（zmd-media.css），
+  // 第一次点击就该直接打开查看器。
   if (state.selectMode) {
     store.toggleSelect(id);
     syncSelection();
@@ -197,7 +204,7 @@ function renderGrid(items) {
   return `
     <div class="media-surface">
       <div class="view-grid" data-density="${state.density}" role="list">
-        ${items.map(cardMarkup).join('')}
+        ${items.map((item, i) => cardMarkup(item, i)).join('')}
       </div>
       <div class="more-foot"></div>
     </div>`;
@@ -207,7 +214,7 @@ function renderMasonry(items) {
   return `
     <div class="media-surface">
       <div class="view-masonry" style="min-height:320px">
-        ${items.map(cardMarkup).join('')}
+        ${items.map((item, i) => cardMarkup(item, i)).join('')}
       </div>
     </div>`;
 }
@@ -231,7 +238,7 @@ function renderTimeline(items) {
         </div>
         <div class="tl-rail">
           <div class="tl-row" role="list">
-            ${group.items.map(cardMarkup).join('')}
+            ${group.items.map((item, i) => cardMarkup(item, i)).join('')}
           </div>
         </div>
       </section>`
@@ -242,7 +249,7 @@ function renderTimeline(items) {
 
 /* ── 卡片模板 ─────────────────────────────────────────────────── */
 
-function cardMarkup(item) {
+function cardMarkup(item, index = 0) {
   const id = Number(item.id);
   const ar = aspectOf(item);
   const sensitive = Boolean(item.nsfw);
@@ -276,7 +283,7 @@ function cardMarkup(item) {
          </button>`;
 
   return `
-    <article class="media-card" role="listitem" tabindex="0"
+    <article class="media-card" role="listitem" tabindex="0" style="--i:${Math.min(index, 12)}"
              data-id="${id}" data-ar="${ar.toFixed(4)}" data-nsfw="${sensitive}"
              aria-selected="${selected}" aria-label="${esc(codeOf(id))} ${esc(label).slice(0, 60)}">
       <div class="media-frame" style="--ar:${ar.toFixed(4)}">
@@ -313,9 +320,37 @@ function observeCards() {
   const cards = $$('.media-card', content);
   if (!thumbObserver) {
     queueThumbs(cards.map((card) => Number(card.dataset.id)));
-    return;
+  } else {
+    cards.forEach((card) => thumbObserver.observe(card));
   }
-  cards.forEach((card) => thumbObserver.observe(card));
+  if (visObserver) {
+    // 先断开再重观察：整表重绘后旧节点已脱离 DOM，继续挂着会让 IO 长期持有它们。
+    // 重新观察的初始回调会在下一帧把所有在带内的卡片标记回来，暂停状态不会残留。
+    visObserver.disconnect();
+    cards.forEach((card) => visObserver.observe(card));
+  }
+}
+
+/* 缩略图拿不到时：非敏感图直接不占位（隐藏卡片），
+   敏感图保留占位卡——它的解锁遮罩与标记操作还需要一个可点的框。 */
+function markThumbFailed(entry, hint) {
+  entry.frame.dataset.failed = '1';
+  if (hint) entry.img.alt = hint;
+  if (entry.card.dataset.nsfw !== 'true') {
+    entry.card.hidden = true;
+    // 瀑布是 position:absolute + 手算 --my：卡片出流后不重算就会留下整卡高度的空洞
+    scheduleMasonryRelayout();
+  }
+}
+
+/** 失败卡出流后的重排：用 rAF 合并，一次渲染里多张同时失败也只重排一次 */
+let masonryRelayoutRaf = 0;
+function scheduleMasonryRelayout() {
+  if (state.view !== 'masonry' || masonryRelayoutRaf) return;
+  masonryRelayoutRaf = requestAnimationFrame(() => {
+    masonryRelayoutRaf = 0;
+    layoutMasonry();
+  });
 }
 
 function skipThumb(id) {
@@ -344,8 +379,7 @@ function queueThumbs(ids) {
         const entry = imgIndex.get(id);
         if (!entry) continue;
         if (!src) {
-          entry.frame.dataset.failed = '1';
-          entry.img.alt = '缩略图不可用';
+          markThumbFailed(entry, '缩略图不可用');
           continue;
         }
         if (entry.img.src === src) continue;
@@ -360,9 +394,7 @@ function queueThumbs(ids) {
         entry.img.addEventListener(
           'error',
           () => {
-            entry.frame.dataset.failed = '1';
-            const hint = thumbError(id);
-            if (hint) entry.img.alt = hint;
+            markThumbFailed(entry, thumbError(id));
           },
           { once: true }
         );
@@ -397,7 +429,7 @@ function layoutMasonry(retry = 0) {
     if (retry < 4) requestAnimationFrame(() => layoutMasonry(retry + 1));
     return;
   }
-  const cards = Array.from(wrap.querySelectorAll('.media-card'));
+  const cards = Array.from(wrap.querySelectorAll('.media-card')).filter((card) => !card.hidden);
   if (cards.length === 0) return;
 
   const gap = 10;
@@ -471,6 +503,15 @@ function appendSentinel() {
 
 /* ── 局部更新 API（供 app.js 在 item 事件时调用） ─────────────── */
 
+/**
+ * 本地删除 / 恢复成功后重绘列表。
+ * store 只发 `items` 事件、没有渲染层消费者（app.js 的订阅表没有该分支），
+ * 所以由「确实改动了列表」的调用方（shell.js / viewer.js 的成功回调）显式触发。
+ */
+export function refreshAfterMutation() {
+  renderLibrary();
+}
+
 export function patchCard(id, patch) {
   const entry = imgIndex.get(id);
   if (!entry) return;
@@ -525,7 +566,7 @@ export function appendCards(items) {
     renderLibrary();
     return;
   }
-  grid.insertAdjacentHTML('beforeend', items.map(cardMarkup).join(''));
+  grid.insertAdjacentHTML('beforeend', items.map((item, i) => cardMarkup(item, i)).join(''));
   const cards = $$('.media-card', grid);
   const fresh = cards.slice(-items.length);
   fresh.forEach((card) => {

@@ -129,7 +129,7 @@ export const api = {
     return call('ui-state', { method: 'POST', body: data });
   },
   thumbs(ids) {
-    return call('thumbs', { method: 'POST', body: { ids } });
+    return call('thumbs', { method: 'POST', body: { ids, nsfw: wantsHidden() } });
   },
   thumbData(id) {
     return call('thumb', { method: 'GET', params: { id, format: 'dataurl' } });
@@ -139,10 +139,33 @@ export const api = {
   },
 };
 
+/* 可见性开关：后端现在对「敏感 / 回收站」内容要求显式索取。
+   这里从页面现状推导（筛选模式写在 documentElement[data-nsfw]，回收站看当前导航项），
+   这样调用方不用逐个改签名。 */
+function wantsHidden() {
+  const mode = String(document.documentElement.dataset.nsfw || 'hide').toLowerCase();
+  return mode === 'show' || mode === 'only';
+}
+
+function currentRoute() {
+  const nav = document.querySelector('[data-route][aria-current="page"]');
+  const route = nav && nav.dataset.route ? String(nav.dataset.route) : '';
+  if (route) return route;
+  return /trash/.test(String(location.hash || '')) ? 'trash' : '';
+}
+
+/** 敏感/回收站资源需要的附加查询参数（空串表示按默认可见性）。 */
+function visibilityQuery() {
+  const parts = [];
+  if (wantsHidden()) parts.push('nsfw=1');
+  if (currentRoute() === 'trash') parts.push('deleted=1');
+  return parts.length ? '&' + parts.join('&') : '';
+}
+
 /* 顶格模式下图片可直接用原生 URL（同源 + cookie），无需 data URL */
 export function thumbUrl(id) {
-  return `/api/plug/${PLUGIN}/api/thumb?id=${encodeURIComponent(id)}`;
+  return `/api/plug/${PLUGIN}/api/thumb?id=${encodeURIComponent(id)}${visibilityQuery()}`;
 }
 export function imageUrl(id) {
-  return `/api/plug/${PLUGIN}/api/image?id=${encodeURIComponent(id)}`;
+  return `/api/plug/${PLUGIN}/api/image?id=${encodeURIComponent(id)}${visibilityQuery()}`;
 }

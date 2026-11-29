@@ -38,10 +38,37 @@ _STRONG_EN = [
     r"lewd",
     r"hentai",
     r"ecchi",
+    # 补漏：这些词在真实提示词里很常见，原来全挂在列表外；
+    # nudity 与 nude 不同词形，cleavage/underboob/sideboob 属明确暴露。
+    r"nudity",
+    r"sexual",
+    r"cleavage",
+    r"underboobs?",
+    r"sideboobs?",
+    r"see[\s-]?through",
+    r"erotic",
 ]
 
-# 中文提示词也偶有出现，直接子串匹配。
-_STRONG_ZH = ["色情", "裸体", "裸照", "性交", "性器", "露出", "无码", "淫"]
+# 中文提示词也偶有出现。这里**不再用裸字**匹配：
+# 「露出」「淫」这类单字/短词会误伤正常提示词（露出笑容、淫雨、淫靡的花园……），
+# 改成带宾语的短语，命中率更准且不牺牲覆盖。
+_STRONG_ZH = [
+    "色情",
+    "裸体",
+    "裸照",
+    "性交",
+    "性器",
+    "无码",
+    "露出胸部",
+    "露出乳房",
+    "露出下体",
+    "露出私处",
+    "露出臀部",
+    "淫乱",
+    "淫荡",
+    "淫靡",
+    "淫语",
+]
 
 _PATTERN = re.compile(
     r"\b(?:" + "|".join(_STRONG_EN) + r")\b|(?:" + "|".join(_STRONG_ZH) + r")",

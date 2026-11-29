@@ -181,19 +181,166 @@
     el.className = "badge " + (type || "badge-neutral");
   }
 
+  // 瞬时提示：复用外壳已有的 #toast（shell.js 的 toast() 同一个元素），
+  // 只在需要告知用户时出现，不改任何静态布局。
+  let notifyTimer = null;
+  function notify(message, isError) {
+    const el = $("toast");
+    if (!el) {
+      console.warn("[NAI Panel]", message);
+      return;
+    }
+    el.textContent = message;
+    el.classList.toggle("is-error", Boolean(isError));
+    el.classList.add("is-on");
+    if (notifyTimer) clearTimeout(notifyTimer);
+    notifyTimer = setTimeout(() => el.classList.remove("is-on"), 3200);
+  }
+
+  // 图片这类「看着能点、键盘点不到」的元素补上键盘等价操作（AUD-29）：
+  // Enter / Space 触发与 click 相同的动作。
+  function bindKeyActivate(el, action) {
+    el.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar") return;
+      event.preventDefault();
+      action(event);
+    });
+  }
+
+  // ===== 数据通道（AUD-11 / AUD-25） =====
+  // 插件页有两种运行形态，能力不同，必须分开处理：
+  //   1) AstrBot 面板内嵌：iframe 内没有同源 cookie，只能走 postMessage bridge；
+  //   2) 直接打开 content_path（调试 / 独立窗口）：同源可用，而 bridge 的 message
+  //      发给自己的窗口、永远没人应答（实测 4 s 不 resolve，同源 fetch 同一接口 200）
+  //      ⇒ 必须走同源 fetch。
+  // 两条通道对外返回同一个形状（宿主口径 response.data?.data ?? response.data），
+  // 调用方仍按 `resp.data ?? resp` 取值，无需改动。
+  const PLUGIN_ID = "astrbot_plugin_nai_image";
+  const API_TIMEOUT_MS = 20000; // 普通接口
+  const GENERATE_TIMEOUT_MS = 240000; // 生图：上游本身慢，给足 4 分钟
+  const GENERATE_ENDPOINTS = [
+    "test_panel/generate",
+    "test_panel/generate_openai",
+    "test_panel/trial_generate",
+  ];
+
+  function apiTimeoutFor(endpoint) {
+    return GENERATE_ENDPOINTS.indexOf(endpoint) >= 0 ? GENERATE_TIMEOUT_MS : API_TIMEOUT_MS;
+  }
+
+  function timeoutError(endpoint, ms) {
+    return new Error(`${endpoint} 超时（${Math.round(ms / 1000)} s），请求已中断`);
+  }
+
+  // 超时只负责让调用方脱身；宿主侧迟到的回包会被丢弃，不能再改 UI 状态。
+  function withTimeout(promise, ms, endpoint) {
+    let timer = 0;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(timeoutError(endpoint, ms)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  // 与宿主 Bridge 的取值口径保持一致（见 loadUsageStats 的注释）：
+  // 内嵌形态由宿主解包，fetch 形态得自己解，否则两种形态的形状不同。
+  function unwrapPayload(payload) {
+    if (!payload || typeof payload !== "object") return payload;
+    if (!Object.prototype.hasOwnProperty.call(payload, "data")) return payload;
+    const inner = payload.data;
+    if (
+      inner && typeof inner === "object" && !Array.isArray(inner) &&
+      Object.prototype.hasOwnProperty.call(inner, "data") && inner.data != null
+    ) {
+      return inner.data;
+    }
+    return inner;
+  }
+
+  // 直接打开 content_path：同源 fetch，路径与 bridge 的 endpoint 一一对应。
+  async function fetchApi(method, endpoint, options) {
+    const opts = options || {};
+    const url = `/api/plug/${PLUGIN_ID}/${endpoint}${opts.query || ""}`;
+    const ms = apiTimeoutFor(endpoint);
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), ms) : 0;
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        credentials: "same-origin",
+        signal: controller ? controller.signal : undefined,
+        headers: method === "GET" ? undefined : { "Content-Type": "application/json" },
+        body: method === "GET" ? undefined : JSON.stringify(opts.body || {}),
+      });
+    } catch (err) {
+      if (err && err.name === "AbortError") throw timeoutError(endpoint, ms);
+      throw new Error((err && err.message) || "网络请求失败");
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    let body = null;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error(`${endpoint} 响应不是 JSON（HTTP ${response.status}）`);
+    }
+    if (!response.ok || (body && body.status === "error")) {
+      throw new Error((body && body.message) || `HTTP ${response.status}`);
+    }
+    return unwrapPayload(body);
+  }
+
+  function makeChannel() {
+    // 关键：**只有内嵌形态**才用 bridge。直接打开 content_path 时宿主也会注入
+    // `/api/plugin/page/bridge-sdk.js`，所以「SDK 存在」不能当作内嵌的判据 ——
+    // 此时 apiGet/apiPost 把 message 发给自己的窗口，永远没人应答（实测不 resolve）。
+    const sdk = window.parent !== window ? window.AstrBotPluginPage : null;
+    if (sdk) {
+      return {
+        mode: "bridge",
+        apiGet(endpoint, params) {
+          return withTimeout(sdk.apiGet(endpoint, params || {}), apiTimeoutFor(endpoint), endpoint);
+        },
+        apiPost(endpoint, body) {
+          return withTimeout(sdk.apiPost(endpoint, body || {}), apiTimeoutFor(endpoint), endpoint);
+        },
+      };
+    }
+    return {
+      mode: "fetch",
+      apiGet(endpoint, params) {
+        const keys = params ? Object.keys(params) : [];
+        const query = keys.length ? `?${new URLSearchParams(params)}` : "";
+        return fetchApi("GET", endpoint, { query });
+      },
+      apiPost(endpoint, body) {
+        return fetchApi("POST", endpoint, { body });
+      },
+    };
+  }
+
   /**
-   * 等待 Bridge SDK 就绪
+   * 取得数据通道：面板内嵌（iframe + SDK）走 bridge，直接打开 content_path 走 fetch。
+   * 返回 { apiGet, apiPost }，形状与 Bridge SDK 一致，并且每条请求都带超时。
    */
   async function getBridge() {
-    const deadline = Date.now() + 5000;
-    while (!window.AstrBotPluginPage && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 100));
+    const framed = window.parent !== window;
+    // 只有内嵌形态才值得等 SDK：直接打开时即便它被注入也不该用（见 makeChannel）。
+    if (framed && !window.AstrBotPluginPage) {
+      const deadline = Date.now() + 5000;
+      while (!window.AstrBotPluginPage && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
     }
-    if (!window.AstrBotPluginPage) {
-      throw new Error("Bridge SDK 未就绪，请从 AstrBot 后台的插件拓展页打开此面板");
+    if (framed && window.AstrBotPluginPage) {
+      try {
+        await withTimeout(window.AstrBotPluginPage.ready(), API_TIMEOUT_MS, "bridge.ready");
+      } catch (err) {
+        // ready() 卡住不该拖死整个面板：通道本身仍可用，记录后继续。
+        console.warn("[NAI Panel] bridge.ready 未在超时内完成:", err);
+      }
     }
-    await window.AstrBotPluginPage.ready();
-    return window.AstrBotPluginPage;
+    return makeChannel();
   }
 
   // =========================================================================
@@ -350,9 +497,15 @@
 
     let lastFrameTime = 0;
     const TARGET_INTERVAL = 1000 / 30;
+    // 复用同一块场值缓冲：每帧所有格点都会被整格重写，数值与「每帧新建」完全一致，
+    // 只是不再每帧产生一次 cols×rows 的分配与对应 GC 压力。
+    let grid = null;
+    let rafId = 0;
+    let running = false;
 
     function render(timestamp) {
-      requestAnimationFrame(render);
+      if (!running) return;
+      rafId = requestAnimationFrame(render);
 
       if (document.hidden) return;
       if (timestamp - lastFrameTime < TARGET_INTERVAL) return;
@@ -362,7 +515,8 @@
 
       const cols = Math.ceil(width / STEP) + 1;
       const rows = Math.ceil(height / STEP) + 1;
-      const grid = new Float32Array(cols * rows);
+      const cells = cols * rows;
+      if (!grid || grid.length !== cells) grid = new Float32Array(cells);
 
       for (let r = 0; r < rows; r++) {
         const y = r * STEP;
@@ -410,7 +564,40 @@
       }
     }
 
-    requestAnimationFrame(render);
+    // 只在生图台可见时推进渲染：不可见时既不计算等高线也不重绘。
+    // 视觉输出没有任何变化（此时画布 CSS 尺寸为 0×0、不可见），
+    // 但不再在相册/配置视图里白烧 CPU 与 GC。
+    function startLoop() {
+      if (running) return;
+      running = true;
+      lastFrameTime = 0; // 恢复瞬间立即出一帧，避免离开再回来出现可见空档
+      rafId = requestAnimationFrame(render);
+    }
+
+    function stopLoop() {
+      if (!running) return;
+      running = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+
+    const viewEl = canvas.closest("[data-view-panel]") || canvas.parentElement;
+    function syncVisibility() {
+      if (!viewEl) {
+        startLoop(); // 找不到视图容器时退回「一直跑」的旧行为
+        return;
+      }
+      if (viewEl.hidden || document.hidden) stopLoop();
+      else startLoop();
+    }
+    if (viewEl && "MutationObserver" in window) {
+      new MutationObserver(syncVisibility).observe(viewEl, {
+        attributes: true,
+        attributeFilter: ["hidden"],
+      });
+    }
+    document.addEventListener("visibilitychange", syncVisibility);
+    syncVisibility();
   }
 
   // =========================================================================
@@ -677,6 +864,28 @@
     }
   }
 
+  // AUD-27：scale 上限按通道动态设置——官方协议后端钳 0-10，直连钳 0-20。
+  // 超限时把值夹回上限并明确提示（不再让后端静默夹取）。
+  function currentScaleMax() {
+    return currentCallFormat === "openai" ? 10 : 20;
+  }
+
+  function applyScaleLimit(warnOnClamp) {
+    const el = els.scale;
+    if (!el) return;
+    const max = currentScaleMax();
+    el.max = String(max);
+    const value = parseFloat(el.value);
+    if (!Number.isFinite(value) || value <= max) return;
+    el.value = String(max);
+    if (warnOnClamp) {
+      notify(
+        `Prompt 引导（scale）超过${currentCallFormat === "openai" ? "官方协议" : "直连"}上限 ${max}，已按 ${max} 填写`,
+        true
+      );
+    }
+  }
+
   // 按当前调用格式替换模型下拉项：直连只有 V4.5/V5 完整版，
   // OpenAI 兼容格式展示接口文档 §9 的完整模型列表。
   function updateModelOptionsUI() {
@@ -732,13 +941,19 @@
       size: els.size.value,
       sampler: els.sampler.value,
       steps: safeInt(els.steps.value, 24),
-      scale: safeFloat(els.scale.value, 6),
-      cfg: safeFloat(els.cfg.value, 1),
+      scale: Math.min(currentScaleMax(), Math.max(0, safeFloat(els.scale.value, 6))),
       noise_schedule: els.noiseSchedule.value,
       model: els.model.value,
       n: safeInt(els.count.value, 1),
       call_format: currentCallFormat,
     };
+
+    // AUD-26：官方协议路由根本不读 cfg（main.py 的 generate_openai 只解 steps /
+    // scale / sampler / seed…），前端照发只会被静默丢弃。该通道本来就不用它，
+    // 因此只在直连通道发送；UI 保持原样，不做功能删减。
+    if (currentCallFormat !== "openai") {
+      body.cfg = safeFloat(els.cfg.value, 1);
+    }
 
     const neg = els.negative.value.trim();
     if (neg) body.negative = neg;
@@ -886,7 +1101,14 @@
 
   // ===== 多张参考图管理（OpenAI 兼容格式 §5.2，最多 8 张） =====
   const MAX_REF_IMAGES = 8;
+  // AUD-28：单张体积上限 8 MB。base64 后约膨胀 4/3，再大对一次请求体没有好处。
+  const MAX_REF_BYTES = 8 * 1024 * 1024;
   const REF_CAPTIONS = ["character&style", "character", "style"];
+  // AUD-28：串行入队的队列头。FileReader 的完成顺序不可控（大图更慢），
+  // 只有「读完一张、再读下一张」才能同时保证两件事：
+  //   ① 计数发生在入队之后 ⇒ 连点两次多选也不会突破 8 张；
+  //   ② 顺序等于用户的选择顺序 ⇒ 逐图 strength / caption 不会错配。
+  let refQueue = Promise.resolve();
 
   function currentRefMode() {
     return els.refMode ? els.refMode.value : "vibe";
@@ -905,11 +1127,31 @@
   }
 
   function addRefImages(fileList) {
-    let remaining = MAX_REF_IMAGES - referenceImages.length;
-    Array.from(fileList || []).forEach((file) => {
-      if (remaining <= 0) return;
-      if (!file || file.type.indexOf("image/") !== 0) return;
-      remaining -= 1;
+    const files = Array.from(fileList || []).filter(
+      (file) => file && String(file.type || "").indexOf("image/") === 0
+    );
+    if (!files.length) return;
+    files.forEach((file) => {
+      // 串到队尾：读一张、入队一张，读失败也不阻塞后续文件
+      refQueue = refQueue.then(() => readRefImage(file)).catch(() => {});
+    });
+  }
+
+  function readRefImage(file) {
+    return new Promise((resolve) => {
+      if (referenceImages.length >= MAX_REF_IMAGES) {
+        showError(`参考图最多 ${MAX_REF_IMAGES} 张，多出的 ${file.name || "文件"} 已忽略。`);
+        resolve();
+        return;
+      }
+      if (Number(file.size) > MAX_REF_BYTES) {
+        showError(
+          `参考图 ${file.name || ""} 有 ${(Number(file.size) / 1024 / 1024).toFixed(1)} MB，` +
+          `超过 ${MAX_REF_BYTES / 1024 / 1024} MB 上限，已跳过。`
+        );
+        resolve();
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (e) => {
         const dataUrl = String(e.target.result || "");
@@ -923,9 +1165,11 @@
         });
         renderRefGrid();
         saveCache();
+        resolve();
       };
       reader.onerror = () => {
         showError(`参考图 ${file.name || ""} 读取失败，请重新选择。`);
+        resolve();
       };
       reader.readAsDataURL(file);
     });
@@ -958,7 +1202,13 @@
       thumb.src = item.dataUrl;
       thumb.alt = `参考图 ${idx + 1}`;
       thumb.title = item.name;
-      thumb.addEventListener("click", () => openLightbox(item.dataUrl));
+      // AUD-29：缩略图是「按钮」，键盘 Enter / Space 与点击等价；
+      // 外观完全不变（只加语义属性，焦点环由 zmd/base.css 的 :focus-visible 提供）
+      thumb.setAttribute("role", "button");
+      thumb.setAttribute("tabindex", "0");
+      thumb.setAttribute("aria-label", `放大查看第 ${idx + 1} 张参考图`);
+      thumb.addEventListener("click", () => openLightbox(item.dataUrl, thumb));
+      bindKeyActivate(thumb, () => openLightbox(item.dataUrl, thumb));
       row.appendChild(thumb);
 
       const body = document.createElement("div");
@@ -1059,6 +1309,36 @@
   }
 
   // ===== 生成图片 =====
+  // 生图响应解析：后端三种生图接口统一返回 data:{ images, merge_info,
+  // trial_used, trial_remaining, elapsed_info }。页面拿到的 resp 已经是 data
+  // 内层（bridge 由宿主解包、fetch 由通道解包），所以优先认 resp.images；
+  // 同时保留旧形状（data 直接是数组 / 整体是数组）以防旧版后端或旧缓存。
+  function parseGenResponse(resp) {
+    const layers = [resp, resp && resp.data];
+    for (const layer of layers) {
+      if (!layer || typeof layer !== "object" || Array.isArray(layer)) continue;
+      const list = Array.isArray(layer.images)
+        ? layer.images
+        : Array.isArray(layer.data)
+          ? layer.data
+          : null;
+      if (list) {
+        return {
+          images: list,
+          merge_info: layer.merge_info,
+          trial_used: layer.trial_used,
+          trial_remaining: layer.trial_remaining,
+          message: layer.message,
+        };
+      }
+    }
+    if (Array.isArray(resp)) return { images: resp };
+    return {
+      images: null,
+      message: (resp && resp.message) || (resp && resp.data && resp.data.message) || "",
+    };
+  }
+
   async function generate() {
     if (isGenerating || isInitializing) return;
 
@@ -1105,30 +1385,15 @@
           : "test_panel/generate";
       const resp = await bridge.apiPost(endpoint, body);
 
-      let images, mergeInfo;
-      if (Array.isArray(resp)) {
-        images = resp;
-      } else if (resp && Array.isArray(resp.data)) {
-        images = resp.data;
-        mergeInfo = resp.merge_info;
-      } else if (resp && resp.data && Array.isArray(resp.data.data)) {
-        images = resp.data.data;
-        mergeInfo = resp.data.merge_info;
-      } else {
-        images = resp;
-        mergeInfo = (resp && resp.merge_info) || (resp && resp.data && resp.data.merge_info);
+      const parsed = parseGenResponse(resp);
+      if (!parsed.images || !parsed.images.length) {
+        throw new Error(parsed.message || JSON.stringify(resp).slice(0, 200));
+      }
+      if (parsed.merge_info) {
+        displayMergeInfo(parsed.merge_info);
       }
 
-      if (!images || !Array.isArray(images) || images.length === 0) {
-        const errMsg = (resp && resp.message) || (resp && resp.data && resp.data.message) || JSON.stringify(resp).slice(0, 200);
-        throw new Error(errMsg);
-      }
-
-      if (mergeInfo) {
-        displayMergeInfo(mergeInfo);
-      }
-
-      displayResults(images, body);
+      displayResults(parsed.images, body);
       // 出图成功后刷新点数台账（新消耗已写入统计）
       await loadUsageStats();
     } catch (err) {
@@ -1270,7 +1535,13 @@
       const img = document.createElement("img");
       img.src = "data:image/png;base64," + b64;
       img.alt = `生成结果 ${idx + 1}`;
-      img.addEventListener("click", () => openLightbox(img.src));
+      // AUD-29：结果图是「按钮」，键盘 Enter / Space 与点击等价；
+      // 只加语义属性，不套 <button>，避免默认盒模型/背景改变外观
+      img.setAttribute("role", "button");
+      img.setAttribute("tabindex", "0");
+      img.setAttribute("aria-label", `放大查看第 ${idx + 1} 张生成结果`);
+      img.addEventListener("click", () => openLightbox(img.src, img));
+      bindKeyActivate(img, () => openLightbox(img.src, img));
       wrap.appendChild(img);
 
       const actions = document.createElement("div");
@@ -1292,16 +1563,66 @@
     show(els.resultGrid);
   }
 
-  // ===== 图片放大 =====
-  function openLightbox(src) {
+  // ===== 图片放大（AUD-29 键盘可达 + AUD-53 样式迁入 studio.css） =====
+  // 语义是模态对话框：role=dialog + aria-modal，Esc 关闭，打开时聚焦关闭按钮，
+  // 关闭后焦点回到触发元素，Tab 不跑到遮罩底下的页面里。
+  let lightboxClose = null;
+
+  function openLightbox(src, trigger) {
+    if (lightboxClose) return; // 已有一层遮罩：不叠层
+    const origin =
+      trigger || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+
     const lb = document.createElement("div");
     lb.className = "lightbox";
+    lb.setAttribute("role", "dialog");
+    lb.setAttribute("aria-modal", "true");
+    lb.setAttribute("aria-label", "图片放大查看");
+    lb.tabIndex = -1;
+
     const img = document.createElement("img");
     img.src = src;
+    img.alt = "放大的图片";
     img.addEventListener("click", (e) => e.stopPropagation());
     lb.appendChild(img);
-    lb.addEventListener("click", () => lb.remove());
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "lightbox-close";
+    closeBtn.setAttribute("aria-label", "关闭放大查看（Esc）");
+    closeBtn.innerHTML = '<span aria-hidden="true">✕</span>';
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      close();
+    });
+    lb.appendChild(closeBtn);
+
+    function onKeydown(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if (event.key === "Tab") {
+        // 遮罩里只有关闭按钮一个可聚焦点，Tab 就停在它上面
+        event.preventDefault();
+        closeBtn.focus();
+      }
+    }
+
+    function close() {
+      document.removeEventListener("keydown", onKeydown, true);
+      lb.remove();
+      lightboxClose = null;
+      if (origin && typeof origin.focus === "function") origin.focus();
+    }
+
+    // 点遮罩空白处关闭（点图片本身不关闭，沿用原交互）
+    lb.addEventListener("click", () => close());
+    document.addEventListener("keydown", onKeydown, true);
     document.body.appendChild(lb);
+    lightboxClose = close;
+    closeBtn.focus();
   }
 
   function downloadImage(b64, index) {
@@ -1359,7 +1680,7 @@
       btn.addEventListener("click", function () {
         var fmt = btn.getAttribute("data-format");
         if (fmt === currentCallFormat) return;
-        setCallFormat(fmt);
+        setCallFormat(fmt, true);
         saveCache();
       });
     });
@@ -1562,7 +1883,7 @@
     }
   }
 
-  function setCallFormat(fmt) {
+  function setCallFormat(fmt, warnOnClamp) {
     currentCallFormat = fmt;
     formatToggleBtns.forEach(function (btn) {
       var active = btn.getAttribute("data-format") === fmt;
@@ -1599,6 +1920,8 @@
     applyRefModeUI();
     updateModelOptionsUI();
     updateSizeOptionsUI();
+    // AUD-27：切换通道后立刻按下新通道的上限夹取 scale（切换时给出提示）
+    applyScaleLimit(warnOnClamp);
     updateCostBadge();
     if (referenceImages.length) {
       renderRefGrid();
@@ -1699,33 +2022,16 @@
       const bridge = await getBridge();
       const resp = await bridge.apiPost("test_panel/trial_generate", body);
 
-      let images, mergeInfo, trialUsed, trialRemaining;
-      if (Array.isArray(resp)) {
-        images = resp;
-      } else if (resp && Array.isArray(resp.data)) {
-        images = resp.data;
-        mergeInfo = resp.merge_info;
-        trialUsed = resp.trial_used;
-        trialRemaining = resp.trial_remaining;
-      } else if (resp && resp.data && Array.isArray(resp.data.data)) {
-        images = resp.data.data;
-        mergeInfo = resp.data.merge_info;
-        trialUsed = resp.data.trial_used;
-        trialRemaining = resp.data.trial_remaining;
-      } else {
-        images = resp;
+      const parsed = parseGenResponse(resp);
+      if (!parsed.images || !parsed.images.length) {
+        throw new Error(parsed.message || JSON.stringify(resp).slice(0, 200));
       }
 
-      if (!images || !Array.isArray(images) || images.length === 0) {
-        const errMsg = (resp && resp.message) || (resp && resp.data && resp.data.message) || JSON.stringify(resp).slice(0, 200);
-        throw new Error(errMsg);
-      }
+      if (parsed.merge_info) displayMergeInfo(parsed.merge_info);
+      displayResults(parsed.images, body);
 
-      if (mergeInfo) displayMergeInfo(mergeInfo);
-      displayResults(images, body);
-
-      if (trialUsed != null && trialRemaining != null) {
-        updateTrialUI({ available: trialRemaining > 0, key_loaded: true, used: trialUsed, max_uses: 3, remaining: trialRemaining });
+      if (parsed.trial_used != null && parsed.trial_remaining != null) {
+        updateTrialUI({ available: parsed.trial_remaining > 0, key_loaded: true, used: parsed.trial_used, max_uses: 3, remaining: parsed.trial_remaining });
       } else {
         await loadTrialStatus();
       }
@@ -1794,14 +2100,14 @@
       }${upstreamCost ? ` · 上游实际 ${upstreamCost} 点` : ""}`;
       if (barH > 0) {
         parts.push(
-          `<rect class="usage-bar" x="${(cx - barW / 2).toFixed(2)}" y="${y.toFixed(
+          `<rect class="usage-bar" style="--i:${index}" x="${(cx - barW / 2).toFixed(2)}" y="${y.toFixed(
             2
           )}" width="${barW.toFixed(2)}" height="${barH.toFixed(2)}" rx="2"><title>${title}</title></rect>`
         );
       } else {
         // 零消耗日：画一个贴地的占位点，保持日期轴连续
         parts.push(
-          `<rect class="usage-bar" x="${(cx - barW / 2).toFixed(2)}" y="${(
+          `<rect class="usage-bar" style="--i:${index}" x="${(cx - barW / 2).toFixed(2)}" y="${(
             padT +
             innerH -
             1.5
@@ -2424,6 +2730,9 @@
       el.addEventListener("input", updateCostBadge);
       el.addEventListener("change", updateCostBadge);
     });
+    // AUD-27：手填 scale 超过当前通道上限时夹取并提示（放在 change，
+    // 不跟用户抢输入；input 事件里改值会打断正在输入的数字）
+    els.scale.addEventListener("change", () => applyScaleLimit(true));
     els.style.addEventListener("change", () => {
       const slot = slotState.slots.find((item) => `slot:${item.id}` === els.style.value);
       if (slot) applySlotToPanel(slot);

@@ -7,6 +7,7 @@ import { toast, drawer, popmenu, anyOverlayOpen, confirmDialog } from './ui.js';
 import { api } from './api.js';
 import { countUp, flash, runTransition } from './motion.js';
 import { emptyState } from './ui.js';
+import { refreshAfterMutation } from './pages/library.js';
 
 const ROUTES = {
   library: { code: '01', zh: '全部资产', en: 'Library', crumb: '全部资产' },
@@ -59,6 +60,12 @@ function readStoredTheme() {
   return 'auto';
 }
 
+/* 主题按钮可能有两个：独立相册页的 #btn-theme，控制台左栏的 #rail-theme。
+   两处共用同一套状态，切换后都要同步图标与文案。 */
+function themeButtons() {
+  return ['btn-theme', 'rail-theme'].map((id) => document.getElementById(id)).filter(Boolean);
+}
+
 export function initTheme() {
   state.theme = readStoredTheme();
   const query = window.matchMedia('(prefers-color-scheme: dark)');
@@ -70,30 +77,34 @@ export function initTheme() {
     // 宿主刚写过 data-theme，这里按用户偏好再覆盖一次
     applyTheme();
   });
-  document.getElementById('btn-theme')?.addEventListener('click', openThemeMenu);
+  themeButtons().forEach((btn) => btn.addEventListener('click', () => openThemeMenu(btn)));
   applyTheme();
 }
 
 function resolveTheme() {
   if (state.theme === 'dark' || state.theme === 'light') return state.theme;
   if (bridgeDark !== null) return bridgeDark ? 'dark' : 'light';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  // ZMD 规范：深色是默认介质。没有宿主上下文时不再跟随系统亮色偏好，
+  // 否则同一套工业界面在亮色系统上会退化成普通白底后台。
+  return 'dark';
 }
 
 export function applyTheme() {
   const resolved = resolveTheme();
   document.documentElement.dataset.theme = resolved;
   const current = THEMES.find((item) => item.key === state.theme) || THEMES[0];
-  const button = document.getElementById('btn-theme');
-  if (button) {
+  themeButtons().forEach((button) => {
     const host = button.querySelector('svg.ico') || button.querySelector('.ico-slot');
     if (host) host.outerHTML = icon(current.icon);
     button.dataset.themeMode = state.theme;
     button.setAttribute('data-tip', `主题：${current.label}`);
     button.setAttribute('aria-label', `明暗主题：${current.label}`);
-  }
+  });
   const label = document.getElementById('theme-label');
   if (label) label.textContent = current.label;
+  document.querySelectorAll('[data-theme-label]').forEach((el) => {
+    el.textContent = current.label;
+  });
   store.emit('theme', { theme: state.theme, resolved });
 }
 
@@ -110,8 +121,8 @@ export function setTheme(mode) {
   toast(`主题：${label}`, { tone: 'info', duration: 1500 });
 }
 
-function openThemeMenu() {
-  const button = document.getElementById('btn-theme');
+function openThemeMenu(anchor) {
+  const button = anchor || document.getElementById('btn-theme') || document.getElementById('rail-theme');
   if (!button) return;
   const items = THEMES.map((item) => ({
     key: item.key,
@@ -129,6 +140,40 @@ let onAction = null; // 由 app.js 注入的操作分发（如打开命令面板
 
 export function setActionHandler(handler) {
   onAction = handler;
+}
+
+/* ── 命令面板焦点回收（AUD-36） ─────────────────────────────────
+ * 面板只负责给 .palette-mask 加/去 is-open，没有「关闭」回调；
+ * 这里在打开时记下焦点，观察 mask 的 class 变化来得知关闭时机并还原焦点，
+ * 否则 opacity:0 的输入框会继续吃掉键盘输入。
+ * ---------------------------------------------------------------- */
+
+let paletteReturnFocus = null;
+let paletteWatcher = null;
+
+function openPaletteWithFocusReturn() {
+  const active = document.activeElement;
+  paletteReturnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+  onAction?.('palette');
+  watchPaletteClose();
+}
+
+function watchPaletteClose() {
+  const mask = document.querySelector('.palette-mask');
+  if (!mask || paletteWatcher) return;
+  paletteWatcher = new MutationObserver(() => {
+    if (mask.classList.contains('is-open')) return;
+    const target = paletteReturnFocus;
+    paletteReturnFocus = null;
+    if (!target) return;
+    // 只有焦点还卡在已关闭的面板里（或已落到 body）才回收，
+    // 避免命令执行后跳到新目标（例如刚打开的查看器）的焦点被抢走
+    const active = document.activeElement;
+    if (!active || active === document.body || mask.contains(active)) {
+      target.focus({ preventScroll: true });
+    }
+  });
+  paletteWatcher.observe(mask, { attributes: true, attributeFilter: ['class'] });
 }
 
 export function initShell() {
@@ -158,9 +203,9 @@ export function initShell() {
     }
   });
 
-  // 顶栏 / 侧栏动作
+  // 顶部 / 侧栏动作
   $('#btn-refresh')?.addEventListener('click', () => doReindex());
-  $('#btn-palette')?.addEventListener('click', () => onAction?.('palette'));
+  $('#btn-palette')?.addEventListener('click', () => openPaletteWithFocusReturn());
   $('#btn-sidebar')?.addEventListener('click', toggleSidebar);
   $('#btn-inspector')?.addEventListener('click', () => toggleInspector());
   $('#btn-inspector-close')?.addEventListener('click', () => toggleInspector(false));
@@ -201,6 +246,25 @@ export function initShell() {
     handleAction(el.dataset.act, el, event);
   });
 
+  // 工具栏的委托只绑一次：#toolbar 是常驻容器，内容重建不影响委托。
+  // 之前写在 renderToolbar 里，每渲染一次就多一层监听（同一次点击被放大成 N 次请求）。
+  const toolbar = $('#toolbar');
+  if (toolbar) {
+    delegate(toolbar, 'click', '[data-view]', (event, el) => {
+      if (state.view === el.dataset.view) return;
+      runTransition(() => store.setView(el.dataset.view), { variant: 'view' });
+      requestAnimationFrame(positionSegThumb);
+    });
+    delegate(toolbar, 'click', '[data-chip]', (event, el) => {
+      applyChip(el.dataset.chip);
+    });
+  }
+
+  // 选中项变化要更新右栏检查器详情：store 只发 active 事件，订阅表里没有消费者
+  store.subscribe(({ type }) => {
+    if (type === 'active') renderInspector();
+  });
+
   bindKeyboard();
   window.addEventListener('resize', onResize, { passive: true });
   onResize();
@@ -217,7 +281,7 @@ function bindKeyboard() {
 
     if (meta && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      onAction?.('palette');
+      openPaletteWithFocusReturn();
       return;
     }
     if (meta && event.key.toLowerCase() === 'r') {
@@ -271,6 +335,12 @@ function onResize() {
   if (mobile) app.dataset.sidebar = 'expanded';
   else if (width < 1024) app.dataset.sidebar = 'collapsed';
   else app.dataset.sidebar = state.sidebarCollapsed ? 'collapsed' : 'expanded';
+  // 移动端检查器是浮层，展开会盖住整屏内容；这个宽度下默认关闭，
+  // 需要筛选时走 toggleInspector 的抽屉分支（<1440 走 open-inspector-drawer）。
+  if (mobile && app.dataset.inspector === 'open') {
+    app.dataset.inspector = 'closed';
+    $('#btn-inspector')?.setAttribute('aria-pressed', 'false');
+  }
   $('#btn-sidebar')?.setAttribute(
     'aria-label',
     app.dataset.sidebar === 'collapsed' ? '展开侧栏' : '折叠侧栏'
@@ -422,26 +492,30 @@ export async function handleAction(act, el, event) {
     case 'delete-active': {
       const item = store.activeItem();
       if (!item) return;
-      const ok = await confirmDelete([item.id], 1);
-      if (ok) toast('已移入回收站', { tone: 'ok' });
+      const removed = await confirmDelete([item.id], 1);
+      if (removed > 0) toast('已移入回收站', { tone: 'ok' });
       return;
     }
     case 'restore-active': {
       const item = store.activeItem();
       if (!item) return;
-      await store.restoreItems([item.id]);
+      const restored = await store.restoreItems([item.id]);
+      if (restored > 0) afterItemsMutation();
+      else await store.loadFirst(); // 后端一条也没恢复：本地列表回到服务端真实状态
       toast('已恢复', { tone: 'ok' });
       return;
     }
     case 'delete-one': {
       const id = Number(el.dataset.id);
-      const ok = await confirmDelete([id], 1);
-      if (ok) toast('已移入回收站', { tone: 'ok' });
+      const removed = await confirmDelete([id], 1);
+      if (removed > 0) toast('已移入回收站', { tone: 'ok' });
       return;
     }
     case 'restore-one': {
       const id = Number(el.dataset.id);
-      await store.restoreItems([id]);
+      const restored = await store.restoreItems([id]);
+      if (restored > 0) afterItemsMutation();
+      else await store.loadFirst();
       toast('已恢复', { tone: 'ok' });
       return;
     }
@@ -510,23 +584,37 @@ async function confirmDelete(ids, count) {
     confirmLabel: '移入回收站',
     danger: true,
   });
-  if (!done) return false;
+  if (!done) return 0;
   try {
     const removed = await store.deleteItems(ids);
-    return removed > 0;
+    // removed 是后端真实生效条数（可能因 500 条截断或 id 已删而少于请求数）。
+    // 与请求数不一致时本地乐观更新就不可信了，以服务端为准重新取第一页。
+    if (removed > 0 && removed === ids.length) afterItemsMutation();
+    else await store.loadFirst();
+    return removed;
   } catch (error) {
     toast(error?.message || '删除失败', { tone: 'err' });
-    return false;
+    return 0;
   }
+}
+
+/** 本地删除 / 恢复成功后刷新列表与统计：store 的 items 事件没有渲染层消费者 */
+function afterItemsMutation() {
+  renderChrome();
+  refreshAfterMutation();
 }
 
 async function bulkDelete() {
   const ids = Array.from(state.selection);
   if (ids.length === 0) return;
-  const ok = await confirmDelete(ids, ids.length);
-  if (!ok) return;
+  const removed = await confirmDelete(ids, ids.length);
+  if (removed === 0) return;
   store.setSelectMode(false);
-  toast(`已移入回收站 ${ids.length} 项`, { tone: 'ok' });
+  if (removed < ids.length) {
+    toast(`已移入回收站 ${removed} / ${ids.length} 项，其余未生效`, { tone: 'warn', title: '部分完成' });
+    return;
+  }
+  toast(`已移入回收站 ${removed} 项`, { tone: 'ok' });
 }
 
 async function bulkRestore() {
@@ -535,6 +623,12 @@ async function bulkRestore() {
   try {
     const restored = await store.restoreItems(ids);
     store.setSelectMode(false);
+    // 真实恢复数由后端给出：少于请求数说明有 id 早已不在回收站，重取一页对齐
+    if (restored < ids.length) {
+      await store.loadFirst();
+      toast(`已恢复 ${restored} / ${ids.length} 项，其余未生效`, { tone: 'warn', title: '部分完成' });
+      return;
+    }
     toast(`已恢复 ${restored} 项`, { tone: 'ok' });
   } catch (error) {
     toast(error?.message || '恢复失败', { tone: 'err' });
@@ -581,7 +675,11 @@ async function restoreAllTrash() {
   if (!ok) return;
   try {
     const restored = await store.restoreItems(ids);
-    toast(`已恢复 ${restored} 项`, { tone: 'ok' });
+    if (restored < ids.length) {
+      toast(`已恢复 ${restored} / ${ids.length} 项，其余未生效`, { tone: 'warn', title: '部分完成' });
+    } else {
+      toast(`已恢复 ${restored} 项`, { tone: 'ok' });
+    }
     if (state.route === 'trash') store.loadFirst();
   } catch (error) {
     toast(error?.message || '恢复失败', { tone: 'err' });
@@ -752,15 +850,6 @@ export function renderToolbar() {
 
   host.querySelector('#sort-select')?.addEventListener('change', (event) => {
     store.setFilter('sort', event.target.value);
-  });
-
-  delegate(host, 'click', '[data-view]', (event, el) => {
-    if (state.view === el.dataset.view) return;
-    runTransition(() => store.setView(el.dataset.view), { variant: 'view' });
-    requestAnimationFrame(positionSegThumb);
-  });
-  delegate(host, 'click', '[data-chip]', (event, el) => {
-    applyChip(el.dataset.chip);
   });
 }
 

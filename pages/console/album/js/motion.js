@@ -37,6 +37,11 @@ export async function runTransition(mutate, { variant = 'route', timeout = 520 }
     mutate();
     return;
   }
+  // View Transitions 的三条 promise 在「被新转场打断」时都会 reject：
+  // finished 由下面的 race 接住，ready / updateCallbackDone 必须同样接住，
+  // 否则会冒泡成 unhandledrejection（连续快速切换视图时必现 AbortError）。
+  transition.ready?.catch?.(() => {});
+  transition.updateCallbackDone?.catch?.(() => {});
   try {
     await Promise.race([transition.finished, wait(timeout)]);
   } catch {
